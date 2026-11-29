@@ -57,9 +57,33 @@ NEVER_PROMOTED = frozenset({"artifact-mismatch", "no-artifact"})
 
 HEADROOM = 0.10
 
-#: The live store's ownership and mode; staged output must match it.
-FILE_MODE = 0o640
-READ_GROUP = "mp-read"
+#: Fallback only, for a store that does not exist yet.
+DEFAULT_FILE_MODE = 0o600
+
+
+def live_store_ownership(store: Path) -> tuple[int, int, int]:
+    """The live store's (uid, gid, mode), which the new generation must reproduce.
+
+    This is read rather than assumed. An earlier version staged to a constant taken from
+    the deployment matrix — root:mp-read 0640 — while the live store is
+    mp-import:mp-import 0600 and the importer appends to it as mp-import. Swapping to the
+    constant would have left the store readable but not writable by the process that
+    writes it, and verification passed anyway because it compared our output against our
+    own assumption instead of against the thing being replaced.
+    """
+    # A file reference, never the directory: a directory's mode (0700) is not a file's
+    # mode, and staging data at 0700 would change the store's permissions on swap.
+    for candidate in (
+        store / EVIDENCE / "events.ndjson",
+        store / "events.ndjson",
+    ):
+        if candidate.is_file():
+            status = candidate.stat()
+            return status.st_uid, status.st_gid, status.st_mode & 0o777
+    if store.is_dir():
+        status = store.stat()
+        return status.st_uid, status.st_gid, DEFAULT_FILE_MODE
+    return os.getuid(), os.getgid(), DEFAULT_FILE_MODE
 
 
 class RebuildRefused(RuntimeError):
@@ -299,7 +323,9 @@ class StagedStore:
     sha256: str
 
 
-def stage(snapshot: Path, plan: Plan, staging_dir: Path) -> tuple[list[StagedStore], dict]:
+def stage(
+    snapshot: Path, plan: Plan, staging_dir: Path
+) -> tuple[list[StagedStore], dict]:
     """Write the three destination stores in source order. Nothing live is touched.
 
     Records are copied as **raw bytes**, not re-serialised. Re-encoding would make the
@@ -307,6 +333,7 @@ def stage(snapshot: Path, plan: Plan, staging_dir: Path) -> tuple[list[StagedSto
     checking our serialiser rather than the data. Byte-for-byte is the claim, so bytes are
     what move.
     """
+    uid, gid, mode = live_store_ownership(plan.store)
     staging_dir.mkdir(parents=True, exist_ok=True)
     handles = {}
     for destination in DESTINATIONS:
@@ -349,12 +376,13 @@ def stage(snapshot: Path, plan: Plan, staging_dir: Path) -> tuple[list[StagedSto
     staged: list[StagedStore] = []
     for destination in DESTINATIONS:
         path = staging_dir / f"{destination}.ndjson"
-        # Match the live store before the swap rather than relying on umask.
-        os.chmod(path, FILE_MODE)
-        try:
-            os.chown(path, 0, grp.getgrnam(READ_GROUP).gr_gid)
-        except (KeyError, PermissionError):
-            pass
+        # Match the live store exactly, so the swap changes content and nothing else.
+        os.chmod(path, mode)
+        if os.geteuid() == 0:
+            try:
+                os.chown(path, uid, gid)
+            except PermissionError:
+                pass
         staged.append(
             StagedStore(
                 destination=destination,
@@ -374,6 +402,7 @@ def verify(
     staging_meta: dict,
     store: Path,
     spool: Path,
+    expected: tuple[int, int, int] | None = None,
 ) -> list[str]:
     """Every check the proposal specifies, run against the staged stores.
 
@@ -381,6 +410,7 @@ def verify(
     canonicalised JSON would miss changes to envelope fields, formatting, key order or
     newline representation — it would compare our parser's view, not the record.
     """
+    expected_uid, expected_gid, expected_mode = expected or live_store_ownership(store)
     problems: list[str] = []
     by_destination = {s.destination: s for s in staged}
 
@@ -452,23 +482,23 @@ def verify(
     for staged_store in staged:
         if staged_store.bytes != staged_store.path.stat().st_size:
             problems.append(f"{staged_store.destination}: byte count changed")
-        mode = staged_store.path.stat().st_mode & 0o777
-        if mode != FILE_MODE:
+        # Compared against the live store, not against a constant: the question is
+        # whether the swap changes anything it should not.
+        status = staged_store.path.stat()
+        mode = status.st_mode & 0o777
+        if mode != expected_mode:
             problems.append(
-                f"{staged_store.destination}: mode {oct(mode)}, expected {oct(FILE_MODE)}"
+                f"{staged_store.destination}: mode {oct(mode)}, live store is "
+                f"{oct(expected_mode)}"
             )
-        try:
-            expected_gid = grp.getgrnam(READ_GROUP).gr_gid
-        except KeyError:
-            expected_gid = None
-        # A non-root staging run cannot chown, so enforce the group only where it
-        # was actually settable.
-        if (
-            os.geteuid() == 0
-            and expected_gid is not None
-            and staged_store.path.stat().st_gid != expected_gid
+        if os.geteuid() == 0 and (status.st_uid, status.st_gid) != (
+            expected_uid,
+            expected_gid,
         ):
-            problems.append(f"{staged_store.destination}: group does not match {READ_GROUP}")
+            problems.append(
+                f"{staged_store.destination}: owner {status.st_uid}:{status.st_gid}, "
+                f"live store is {expected_uid}:{expected_gid}"
+            )
         if staged_store.sha256 != sha256_file(staged_store.path):
             problems.append(f"{staged_store.destination}: hash changed after staging")
 
