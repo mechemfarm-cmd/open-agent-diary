@@ -1,7 +1,8 @@
 # Machine plane — reversible evidence-store rebuild
 
-Status: **proposal, read-only.** Nothing in this document has been executed. No record
-has been moved, relabelled or deleted.
+Status: **executed and verified** on 2026-11-30, 14:50 CET, under a bounded approval
+(window 14:40–15:00 CET, tied to commit `2b01c69`). See §10 for the completion record.
+The design sections below are retained as written.
 
 ## 1. Why this is needed
 
@@ -290,3 +291,77 @@ worse position, because a reader cannot tell the two apart.
 2. Confirm that the swap in step 6 is a separate, explicitly approved action, and that
    this document authorises nothing on its own.
 3. Confirm the verification list in §5 is sufficient, or name what is missing.
+
+
+## 10. Completion record
+
+Executed 2026-11-30 at 14:50 CET, inside the approved window, against commit `2b01c69`.
+Took 60 seconds. Transaction id `20261130T135012Z`.
+
+### Inputs
+
+| Input | SHA-256 |
+|---|---|
+| Snapshot | `2b3375a06b789c85da62fc71c8972fd1be2a182b9e52e900af4431b3bc74c3ab` |
+| Corrected manifest | `70ebbf8442b178363ff58f77fbf19d68c77b585765e8f4ff3d5000257b75739d` |
+
+Both hashed before use and unchanged.
+
+### Installed
+
+| Store | Records | Bytes | SHA-256 | Owner/mode |
+|---|---:|---:|---|---|
+| `store/events.ndjson` | 2,522 | 3,237,753 | `2b094189d567…` | `mp-import:mp-import 0600` |
+| `store/control/events.ndjson` | 0 | 0 | `e3b0c44298fc…` | `mp-import:mp-import 0600` |
+| `store/legacy/events.ndjson` | 523,161 | 660,279,824 | `7ed621a5c9fc…` | `mp-import:mp-import 0600` |
+
+2,522 + 0 + 523,161 = 525,683, the source total.
+
+### Rollback
+
+The previous generation is preserved byte-for-byte at
+`superseded-20261130T135012Z/evidence/events.ndjson` — 663,517,577 bytes, 525,683 records,
+SHA-256 `2b3375a0…`, identical to the snapshot. It is unmodified and remains available.
+Its checkpoints moved aside with it. The refusal record is untouched.
+
+**It must not be deleted or pruned until a separate retention decision is made.**
+
+### Progress as written
+
+```
+moved-aside   evidence
+installed     evidence
+installed     control
+installed     legacy
+moved-aside   checkpoints
+```
+
+### Deviations from the first draft, and why
+
+Three defects were found during review and fixed before execution. Each was a case of
+verification being thorough about the artifact and silent about the boundary:
+
+1. **Ownership was staged from a constant** (`root:mp-read 0640` from the deployment
+   matrix) rather than read from the live store, which is `mp-import:mp-import 0600`.
+   The swap would have left the store readable but not writable by the importer that
+   writes it. Verification passed because it compared our output against our own
+   assumption.
+2. **The destination mapping did not match the consumer.** The rebuild installed to
+   `store/evidence/events.ndjson` while the importer reads `store/events.ndjson`. The
+   transaction would have reported success while changing nothing consumed.
+3. **The mapping was stated in two places.** It now has one definition,
+   `importer_cli.default_store_path()`, which the rebuild derives from.
+
+A standing consumer-path invariant was added as the fix for the class rather than a third
+instance: verification asserts that every destination is the exact path its importer mode
+reads, and a test proves a drifted mapping is reported rather than accepted.
+
+### What this means
+
+Every record in the evidence store is now backed by a surviving artifact whose hash
+matches the manifest, with an explicit capture mode. The store is trustworthy under that
+definition. The legacy store preserves 523,161 records that are real observations but
+cannot be attributed — kept, not presented as evidence.
+
+This completes the evidence-store rebuild. Chain and checkpoint work was frozen pending
+it and is not authorised by this record.
