@@ -70,6 +70,12 @@ class RebuildTestCase(unittest.TestCase):
         }
         self.manifest.write_text(json.dumps(payload), encoding="utf-8")
 
+    def live(self, destination: str) -> Path:
+        return rebuild.live_path(self.store, destination)
+
+    def aside(self, destination: str, txn_id: str = "t1") -> Path:
+        return rebuild.aside_path(self.store, txn_id, destination)
+
     def plan(self):
         return rebuild.load_plan(
             store=self.store,
@@ -133,15 +139,11 @@ class TestSwapNoReplace(RebuildTestCase):
         )
         # A previous generation already occupies the superseded slot the swap must move
         # the live store into. Moving into it would destroy a generation.
-        blocked = self.store / f"superseded-{txn.name}" / rebuild.EVIDENCE
-        blocked.parent.mkdir(parents=True)
+        blocked = self.aside(rebuild.EVIDENCE, txn.name)
+        blocked.parent.mkdir(parents=True, exist_ok=True)
         blocked.write_text("someone else's generation", encoding="utf-8")
-        self.store.joinpath(rebuild.EVIDENCE, "events.ndjson").parent.mkdir(
-            parents=True, exist_ok=True
-        )
-        self.store.joinpath(rebuild.EVIDENCE, "events.ndjson").write_text(
-            "current generation", encoding="utf-8"
-        )
+        self.live(rebuild.EVIDENCE).parent.mkdir(parents=True, exist_ok=True)
+        self.live(rebuild.EVIDENCE).write_text("current generation", encoding="utf-8")
 
         with self.assertRaises(rebuild.RebuildRefused):
             rebuild.swap(self.store, txn, staged, txn.name)
@@ -170,41 +172,30 @@ class TestRecoveryIsProgressAware(RebuildTestCase):
 
     def test_moved_aside_only_is_restored(self) -> None:
         txn, superseded = self.setup_txn(["moved-aside   evidence"])
-        superseded.joinpath(rebuild.EVIDENCE).write_text("old", encoding="utf-8")
+        self.aside(rebuild.EVIDENCE).parent.mkdir(parents=True, exist_ok=True) or self.aside(rebuild.EVIDENCE).write_text("old", encoding="utf-8")
 
         result = rebuild.recover(self.store)
 
         self.assertIn("restored", result)
-        self.assertEqual(
-            (self.store / rebuild.EVIDENCE / "events.ndjson").read_text(
-                encoding="utf-8"
-            ),
-            "old",
-        )
+        self.assertEqual(self.live(rebuild.EVIDENCE).read_text(encoding="utf-8"), "old")
 
     def test_an_explained_install_is_rolled_back(self) -> None:
         """move-aside then install: the new generation must be removed, the old restored."""
         txn, superseded = self.setup_txn(
             ["moved-aside   evidence", "installed     evidence"]
         )
-        superseded.joinpath(rebuild.EVIDENCE).write_text("old", encoding="utf-8")
-        self.store.joinpath(rebuild.EVIDENCE, "events.ndjson").write_text(
-            "new", encoding="utf-8"
-        )
+        self.aside(rebuild.EVIDENCE).parent.mkdir(parents=True, exist_ok=True) or self.aside(rebuild.EVIDENCE).write_text("old", encoding="utf-8")
+        self.live(rebuild.EVIDENCE).parent.mkdir(parents=True, exist_ok=True)
+        self.live(rebuild.EVIDENCE).write_text("new", encoding="utf-8")
 
         result = rebuild.recover(self.store)
 
         self.assertIn(rebuild.EVIDENCE, result)
-        self.assertEqual(
-            (self.store / rebuild.EVIDENCE / "events.ndjson").read_text(
-                encoding="utf-8"
-            ),
-            "old",
-        )
+        self.assertEqual(self.live(rebuild.EVIDENCE).read_text(encoding="utf-8"), "old")
 
     def test_state_the_log_does_not_explain_is_refused(self) -> None:
         txn, superseded = self.setup_txn([])
-        superseded.joinpath(rebuild.EVIDENCE).write_text("old", encoding="utf-8")
+        self.aside(rebuild.EVIDENCE).parent.mkdir(parents=True, exist_ok=True) or self.aside(rebuild.EVIDENCE).write_text("old", encoding="utf-8")
 
         with self.assertRaises(rebuild.RebuildRefused):
             rebuild.recover(self.store)
@@ -231,7 +222,7 @@ class TestRecoveryValidatesBeforeMutating(RebuildTestCase):
 
     def setup_txn(self, progress_lines: list[str]) -> tuple[Path, Path]:
         for destination in rebuild.DESTINATIONS:
-            self.store.joinpath(destination).mkdir(parents=True, exist_ok=True)
+            self.live(destination).parent.mkdir(parents=True, exist_ok=True)
         txn = self.store / ".rebuild-txn" / "t1"
         txn.mkdir(parents=True)
         (txn / "txn.json").write_text("{}", encoding="utf-8")
@@ -247,7 +238,8 @@ class TestRecoveryValidatesBeforeMutating(RebuildTestCase):
         txn, _superseded = self.setup_txn(
             ["moved-aside   evidence", "installed     evidence"]
         )
-        live = self.store / rebuild.EVIDENCE / "events.ndjson"
+        live = self.live(rebuild.EVIDENCE)
+        live.parent.mkdir(parents=True, exist_ok=True)
         live.write_text("the only remaining generation", encoding="utf-8")
 
         with self.assertRaises(rebuild.RebuildRefused):
@@ -275,19 +267,13 @@ class TestRecoveryValidatesBeforeMutating(RebuildTestCase):
         txn, superseded = self.setup_txn(
             ["moved-aside   evidence", "installed     evidence"]
         )
-        superseded.joinpath(rebuild.EVIDENCE).write_text("old", encoding="utf-8")
-        self.store.joinpath(rebuild.EVIDENCE, "events.ndjson").write_text(
-            "new", encoding="utf-8"
-        )
+        self.aside(rebuild.EVIDENCE).parent.mkdir(parents=True, exist_ok=True) or self.aside(rebuild.EVIDENCE).write_text("old", encoding="utf-8")
+        self.live(rebuild.EVIDENCE).parent.mkdir(parents=True, exist_ok=True)
+        self.live(rebuild.EVIDENCE).write_text("new", encoding="utf-8")
 
         rebuild.recover(self.store)
 
-        self.assertEqual(
-            (self.store / rebuild.EVIDENCE / "events.ndjson").read_text(
-                encoding="utf-8"
-            ),
-            "old",
-        )
+        self.assertEqual(self.live(rebuild.EVIDENCE).read_text(encoding="utf-8"), "old")
         self.assertTrue((txn / "ROLLED_BACK").exists())
 
     def test_a_failed_precondition_mutates_nothing_anywhere(self) -> None:
@@ -299,22 +285,18 @@ class TestRecoveryValidatesBeforeMutating(RebuildTestCase):
                 "installed     legacy",
             ]
         )
-        superseded.joinpath(rebuild.EVIDENCE).write_text("old evidence", encoding="utf-8")
+        self.aside(rebuild.EVIDENCE).parent.mkdir(parents=True, exist_ok=True) or self.aside(rebuild.EVIDENCE).write_text("old evidence", encoding="utf-8")
         # legacy says installed but its previous generation is missing.
-        self.store.joinpath(rebuild.LEGACY, "events.ndjson").write_text(
-            "new legacy", encoding="utf-8"
-        )
+        self.live(rebuild.LEGACY).parent.mkdir(parents=True, exist_ok=True)
+        self.live(rebuild.LEGACY).write_text("new legacy", encoding="utf-8")
 
         with self.assertRaises(rebuild.RebuildRefused):
             rebuild.recover(self.store)
 
         # evidence was a valid restore candidate, but must not have been touched.
-        self.assertTrue(superseded.joinpath(rebuild.EVIDENCE).exists())
-        self.assertFalse((self.store / rebuild.EVIDENCE / "events.ndjson").exists())
-        self.assertEqual(
-            (self.store / rebuild.LEGACY / "events.ndjson").read_text(encoding="utf-8"),
-            "new legacy",
-        )
+        self.assertTrue(self.aside(rebuild.EVIDENCE).exists())
+        self.assertFalse(self.live(rebuild.EVIDENCE).exists())
+        self.assertEqual(self.live(rebuild.LEGACY).read_text(encoding="utf-8"), "new legacy")
         self.assertFalse((txn / "ROLLED_BACK").exists())
 
 
@@ -334,10 +316,9 @@ class TestCrashBoundaries(RebuildTestCase):
             [("seg-ev", "supported-by-artifact", 1), ("seg-lg", "no-artifact", 1)]
         )
         for destination in rebuild.DESTINATIONS:
-            self.store.joinpath(destination).mkdir(parents=True, exist_ok=True)
-            self.store.joinpath(destination, "events.ndjson").write_text(
-                f"old {destination}", encoding="utf-8"
-            )
+            path = self.live(destination)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"old {destination}", encoding="utf-8")
         plan = self.plan()
         staged, meta = rebuild.stage(self.snapshot, plan, self.root / "staging")
         txn = rebuild.write_transaction(
@@ -359,20 +340,17 @@ class TestCrashBoundaries(RebuildTestCase):
 
     def contents(self) -> dict[str, str]:
         return {
-            destination: (
-                self.store / destination / "events.ndjson"
-            ).read_text(encoding="utf-8")
+            destination: self.live(destination).read_text(encoding="utf-8")
             for destination in rebuild.DESTINATIONS
-            if (self.store / destination / "events.ndjson").exists()
+            if self.live(destination).exists()
         }
 
     def test_before_the_manifest_is_durable_nothing_moves(self) -> None:
         self.make_corpus([("seg-ev", "supported-by-artifact", 1)])
         for destination in rebuild.DESTINATIONS:
-            self.store.joinpath(destination).mkdir(parents=True, exist_ok=True)
-            self.store.joinpath(destination, "events.ndjson").write_text(
-                f"old {destination}", encoding="utf-8"
-            )
+            path = self.live(destination)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"old {destination}", encoding="utf-8")
         # Staged, but the transaction was never written and swap was never called.
         plan = self.plan()
         rebuild.stage(self.snapshot, plan, self.root / "staging")
@@ -431,3 +409,69 @@ class TestCrashBoundaries(RebuildTestCase):
         self.assertEqual(rebuild.recover(self.store), "nothing to recover")
         # The new evidence store holds the rebuilt content, not the old placeholder.
         self.assertNotEqual(self.contents()["evidence"], "old evidence")
+
+
+class TestConsumerPathInvariant(RebuildTestCase):
+    """Every destination must be the exact path its importer mode reads.
+
+    The failure this prevents: the rebuild installed to store/evidence/events.ndjson while
+    the importer read store/events.ndjson, so the transaction would have reported success
+    while changing nothing the system consumes.
+    """
+
+    def test_each_destination_matches_what_the_importer_reads(self) -> None:
+        for destination in rebuild.DESTINATIONS:
+            with self.subTest(destination=destination):
+                self.assertEqual(
+                    rebuild.live_path(self.store, destination).relative_to(self.store),
+                    rebuild.expected_relative_path(destination),
+                )
+
+    def test_evidence_keeps_the_top_level_path(self) -> None:
+        """The importer already reads it there, and the live file is already there."""
+        self.assertEqual(
+            rebuild.live_path(self.store, rebuild.EVIDENCE).relative_to(self.store),
+            Path("events.ndjson"),
+        )
+
+    def test_control_and_legacy_use_their_own_directories(self) -> None:
+        self.assertEqual(
+            rebuild.live_path(self.store, rebuild.CONTROL).relative_to(self.store),
+            Path("control/events.ndjson"),
+        )
+        self.assertEqual(
+            rebuild.live_path(self.store, rebuild.LEGACY).relative_to(self.store),
+            Path("legacy/events.ndjson"),
+        )
+
+    def test_the_superseded_generation_keeps_the_logical_name(self) -> None:
+        """Whatever the live path is, the archive is keyed by destination name."""
+        for destination in rebuild.DESTINATIONS:
+            with self.subTest(destination=destination):
+                self.assertEqual(
+                    rebuild.aside_path(self.store, "t9", destination),
+                    self.store / "superseded-t9" / destination / "events.ndjson",
+                )
+
+    def test_verify_reports_a_destination_the_importer_does_not_read(self) -> None:
+        """The invariant must fail loudly if the mapping ever drifts."""
+        self.make_corpus([("seg-ev", "supported-by-artifact", 1)])
+        plan, staged, meta, _ = self.stage()
+        real = rebuild.expected_relative_path
+
+        def drifted(destination: str) -> Path:
+            # Simulate the old, wrong layout: everything in its own subdirectory.
+            return Path(destination) / "events.ndjson"
+
+        rebuild.expected_relative_path = drifted
+        try:
+            problems = rebuild.verify(
+                self.snapshot, staged, plan, meta, self.store, self.spool
+            )
+        finally:
+            rebuild.expected_relative_path = real
+
+        self.assertTrue(
+            any("importer reads" in p for p in problems),
+            f"a drifted destination was not reported: {problems}",
+        )

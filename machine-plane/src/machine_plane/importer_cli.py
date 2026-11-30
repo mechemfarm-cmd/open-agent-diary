@@ -61,6 +61,24 @@ def _producer_module() -> Path:
     return Path(machine_plane.__file__).parent / "producers" / "linux_ebpf.py"
 
 
+#: Where each import mode reads and writes. One definition, because the rebuild's
+#: destination plan has to match this exactly — a migration that installs to a path
+#: nothing consumes reports success while changing nothing.
+STORE_ROOT = Path("/var/lib/machine-plane/store")
+
+
+def default_store_path(*, control: bool = False, legacy: bool = False) -> Path:
+    if control and legacy:
+        raise ValueError("control and legacy are different stores")
+    if control:
+        return STORE_ROOT / "control" / "events.ndjson"
+    if legacy:
+        return STORE_ROOT / "legacy" / "events.ndjson"
+    # Evidence keeps the top-level path: the importer already reads it and the live file
+    # is already there.
+    return STORE_ROOT / "events.ndjson"
+
+
 def _refuse(refused_dir: Path, segment: Path, scan) -> Path:
     """Record a refusal next to the store, where the importer may write."""
     refused_dir.mkdir(parents=True, exist_ok=True)
@@ -106,12 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.control and args.legacy:
         parser.error("--control and --legacy are different stores; pick one")
     if args.store is None:
-        if args.control:
-            args.store = "/var/lib/machine-plane/store/control/events.ndjson"
-        elif args.legacy:
-            args.store = "/var/lib/machine-plane/store/legacy/events.ndjson"
-        else:
-            args.store = "/var/lib/machine-plane/store/events.ndjson"
+        args.store = str(default_store_path(control=args.control, legacy=args.legacy))
     if args.control and args.recorder:
         pass  # control runs still use the same recorder id; the mode separates them
 

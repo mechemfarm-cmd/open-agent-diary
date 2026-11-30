@@ -61,6 +61,35 @@ HEADROOM = 0.10
 DEFAULT_FILE_MODE = 0o600
 
 
+def live_path(store: Path, destination: str) -> Path:
+    """Where a destination is consumed from. Evidence keeps the top-level path."""
+    if destination == EVIDENCE:
+        return store / "events.ndjson"
+    return store / destination / "events.ndjson"
+
+
+def aside_path(store: Path, txn_id: str, destination: str) -> Path:
+    """The superseded generation keeps the logical name, whatever the live path is."""
+    return store / f"superseded-{txn_id}" / destination / "events.ndjson"
+
+
+def expected_relative_path(destination: str) -> Path:
+    """What the importer actually reads for this mode, as a path relative to its root.
+
+    Imported from the importer rather than restated, so the two cannot drift apart. The
+    failure this prevents: the rebuild installed to store/evidence/events.ndjson while the
+    importer read store/events.ndjson, so the transaction would have reported success
+    while changing nothing the system consumes.
+    """
+    from .importer_cli import STORE_ROOT, default_store_path
+
+    if destination == EVIDENCE:
+        return default_store_path().relative_to(STORE_ROOT)
+    if destination == CONTROL:
+        return default_store_path(control=True).relative_to(STORE_ROOT)
+    return default_store_path(legacy=True).relative_to(STORE_ROOT)
+
+
 def live_store_ownership(store: Path) -> tuple[int, int, int]:
     """The live store's (uid, gid, mode), which the new generation must reproduce.
 
@@ -479,6 +508,16 @@ def verify(
         elif route.artifact_sha256 and sha256_file(artifact) != route.artifact_sha256:
             problems.append(f"{route.name}: artifact changed during the rebuild")
 
+    # Standing invariant: every destination must be the exact path its importer reads.
+    for destination in DESTINATIONS:
+        actual = live_path(store, destination).relative_to(store)
+        expected_rel = expected_relative_path(destination)
+        if actual != expected_rel:
+            problems.append(
+                f"{destination}: rebuild installs to {actual} but the importer reads "
+                f"{expected_rel} — the transaction would change nothing consumed"
+            )
+
     for staged_store in staged:
         if staged_store.bytes != staged_store.path.stat().st_size:
             problems.append(f"{staged_store.destination}: byte count changed")
@@ -621,11 +660,12 @@ def swap(
         _fsync_dir(txn_dir)
 
     for staged_store in staged:
-        live_dir = store / staged_store.destination
-        live_file = live_dir / "events.ndjson"
-        aside = superseded / staged_store.destination
+        live_file = live_path(store, staged_store.destination)
+        live_dir = live_file.parent
+        aside = aside_path(store, txn_id, staged_store.destination)
 
         if live_file.exists():
+            aside.parent.mkdir(parents=True, exist_ok=True)
             _move_no_replace(live_file, aside)
             _fsync_dir(live_file.parent)
             record(f"moved-aside   {staged_store.destination}")
@@ -708,7 +748,7 @@ def read_progress(txn_dir: Path) -> dict[str, list[str]]:
 
 
 def _plan_recovery(
-    store: Path, superseded: Path, per: dict[str, list[str]]
+    store: Path, superseded: Path, per: dict[str, list[str]], txn_id: str
 ) -> list[tuple[str, str, Path, Path]]:
     """Validate every destination before anything is touched.
 
@@ -719,8 +759,8 @@ def _plan_recovery(
     actions: list[tuple[str, str, Path, Path]] = []
 
     for destination in DESTINATIONS:
-        live = store / destination / "events.ndjson"
-        aside = superseded / destination
+        live = live_path(store, destination)
+        aside = aside_path(store, txn_id, destination)
         sequence = tuple(per[destination])
 
         if sequence == ():
@@ -798,7 +838,7 @@ def recover(store: Path) -> str:
     superseded = store / f"superseded-{txn_id}"
     per = read_progress(txn_dir)
 
-    actions = _plan_recovery(store, superseded, per)
+    actions = _plan_recovery(store, superseded, per, txn_id)
 
     restored: list[str] = []
     removed: list[str] = []
