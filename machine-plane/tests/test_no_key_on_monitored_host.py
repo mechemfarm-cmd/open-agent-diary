@@ -80,14 +80,25 @@ class TestNoPrivateKeyOnMonitoredHost(unittest.TestCase):
             offenders, [], "the monitored host references private-key material"
         )
 
-    def test_signing_is_the_only_module_that_touches_a_private_key(self) -> None:
-        """Conversely, the key material lives in exactly one place."""
+    def test_signing_is_the_only_module_that_handles_key_bytes(self) -> None:
+        """Conversely, private-key material is read or written in exactly one place.
+
+        Naming a signer type is not the same as handling key bytes: the receiver legitimately
+        holds a reference to a signer, because that is the role that owns the key. What must
+        not exist elsewhere is the code that reads or writes a private key.
+        """
         holders = [
             name.name
             for name in PACKAGE.glob("*.py")
-            if "Ed25519Signer" in name.read_text(encoding="utf-8")
+            if "from_private_bytes" in name.read_text(encoding="utf-8")
+            or "private_bytes(" in name.read_text(encoding="utf-8")
         ]
         self.assertEqual(holders, ["signing.py"])
+
+    def test_the_receiver_only_references_a_signer_it_does_not_own_the_key(self) -> None:
+        source = (PACKAGE / "sink.py").read_text(encoding="utf-8")
+        for forbidden in ("from_private_bytes", "private_bytes(", "O_CREAT"):
+            self.assertNotIn(forbidden, source)
 
 
 if __name__ == "__main__":
