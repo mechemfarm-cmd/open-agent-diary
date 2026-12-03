@@ -124,6 +124,16 @@ class TestAcceptance(ReceiverTestCase):
             verify(payload.canonical_bytes(), receipt.signature, receipt.public_key_hex)
         )
 
+    def test_received_at_is_the_checkpoint_hosts_clock(self) -> None:
+        """The independent timestamp must not be supplied by the party being notarized."""
+        receipt = self.receiver.submit(
+            self.payload(length=10, head="head10", submitted_at=1000.0)
+        )
+        self.assertIsInstance(receipt, Receipt)
+        self.assertEqual(receipt.submitted_at, 1000.0)
+        self.assertGreater(receipt.received_at, 1_600_000_000.0)
+        self.assertNotEqual(receipt.received_at, receipt.submitted_at)
+
     def test_a_tampered_payload_does_not_verify(self) -> None:
         receipt = self.accept_first()
         forged = self.payload(length=10, head="different")

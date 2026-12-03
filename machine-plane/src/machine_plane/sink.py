@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -298,7 +299,10 @@ class NotarizingReceiver:
             length=payload.length,
             head_hash=payload.head_hash,
             submitted_at=payload.submitted_at,
-            received_at=payload.submitted_at,
+            # The receiver's own clock. Copying the submitter's would make the "independent
+            # timestamp" the one thing notarization exists to provide, supplied by the party
+            # being notarized.
+            received_at=time.time(),
             signature=signature,
             payload_hash=payload.payload_hash,
             public_key_hex=self.signer.public_key_hex,  # type: ignore[attr-defined]
