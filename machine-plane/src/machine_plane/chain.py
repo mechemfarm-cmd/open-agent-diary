@@ -169,26 +169,43 @@ class HashChain:
 
     # -- writing ---------------------------------------------------------
 
-    def append(self, event: MachineEvent, *, recorded_at: float | None = None) -> ChainLink:
+    def append_id(
+        self,
+        *,
+        event_id: str,
+        recorded_at: float,
+        kind: str = "event",
+    ) -> ChainLink:
+        """Append a link for a known event id.
+
+        The single place a link is constructed and hashed. ``append`` and ``seal`` both
+        come through here, and so does the store integration — three copies of this
+        arithmetic would eventually disagree, and a chain that disagrees with itself
+        about how it is computed is worse than no chain.
+        """
         head = self.head()
-        link = ChainLink(
-            sequence=head.sequence + 1 if head else 0,
-            prev_hash=head.hash if head else GENESIS,
-            hash="",
-            recorded_at=recorded_at if recorded_at is not None else event.wall_time,
-            event_id=event.event_id,
+        sequence = head.sequence + 1 if head else 0
+        prev_hash = head.hash if head else GENESIS
+        return self._push(
+            ChainLink(
+                sequence=sequence,
+                prev_hash=prev_hash,
+                hash=compute_hash(sequence, prev_hash, recorded_at, event_id),
+                recorded_at=recorded_at,
+                event_id=event_id,
+                kind=kind,
+            )
         )
-        link = ChainLink(
-            sequence=link.sequence,
-            prev_hash=link.prev_hash,
-            hash=compute_hash(
-                link.sequence, link.prev_hash, link.recorded_at, link.event_id
-            ),
-            recorded_at=link.recorded_at,
-            event_id=link.event_id,
-        )
+
+    def _push(self, link: ChainLink) -> ChainLink:
         self._links.append(link)
         return link
+
+    def append(self, event: MachineEvent, *, recorded_at: float | None = None) -> ChainLink:
+        return self.append_id(
+            event_id=event.event_id,
+            recorded_at=recorded_at if recorded_at is not None else event.wall_time,
+        )
 
     def seal(self, *, recorded_at: float) -> ChainLink:
         """Close the chain with a terminal marker.
@@ -196,27 +213,7 @@ class HashChain:
         Called on shutdown and after a crash recovery, so an interrupted tail is
         explicit rather than looking like the end of the log.
         """
-        head = self.head()
-        link = ChainLink(
-            sequence=head.sequence + 1 if head else 0,
-            prev_hash=head.hash if head else GENESIS,
-            hash="",
-            recorded_at=recorded_at,
-            event_id="",
-            kind="seal",
-        )
-        link = ChainLink(
-            sequence=link.sequence,
-            prev_hash=link.prev_hash,
-            hash=compute_hash(
-                link.sequence, link.prev_hash, link.recorded_at, link.event_id
-            ),
-            recorded_at=link.recorded_at,
-            event_id=link.event_id,
-            kind="seal",
-        )
-        self._links.append(link)
-        return link
+        return self.append_id(event_id="", recorded_at=recorded_at, kind="seal")
 
     # -- persistence -----------------------------------------------------
 
