@@ -131,6 +131,55 @@ class TestDurableStore(unittest.TestCase):
         self.assertEqual(outcome.rule, "monotonic")
 
 
+class TestRetrySafety(unittest.TestCase):
+    """A retry after a dropped response must not become a conflict."""
+
+    def test_resubmitting_an_unchanged_chain_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Ed25519Signer.generate(Path(tmp) / "key")
+            receiver = NotarizingReceiver(
+                chain_id=CHAIN, genesis_hash=GENESIS, signer=signer,
+                store=JsonlCheckpointStore(Path(tmp) / "cp.ndjson"),
+            )
+            submitter = CheckpointSubmitter(
+                receiver, chain_id=CHAIN, genesis_hash=GENESIS,
+                key_id=receiver.current_key_id,
+            )
+            chain = _chain(4)
+            first = submitter.submit(chain, submitted_at=1.0)
+            self.assertIsInstance(first, Receipt)
+            again = submitter.submit(chain, submitted_at=1.0)
+            self.assertIsInstance(again, Receipt)
+            self.assertEqual(again.payload_hash, first.payload_hash)
+            self.assertEqual(len(receiver.history), 1)
+
+    def test_an_unreachable_sink_then_a_retry_still_works(self) -> None:
+        """The pending attempt must not poison the next submission."""
+        chain = _chain(4)
+        submitter = CheckpointSubmitter(
+            UnavailableSink(), chain_id=CHAIN, genesis_hash=GENESIS, key_id="k"
+        )
+        self.assertIsInstance(submitter.submit(chain, submitted_at=1.0), Pending)
+        self.assertIsInstance(submitter.submit(chain, submitted_at=1.0), Pending)
+
+    def test_a_changed_chain_builds_a_new_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Ed25519Signer.generate(Path(tmp) / "key")
+            receiver = NotarizingReceiver(
+                chain_id=CHAIN, genesis_hash=GENESIS, signer=signer,
+                store=JsonlCheckpointStore(Path(tmp) / "cp.ndjson"),
+            )
+            submitter = CheckpointSubmitter(
+                receiver, chain_id=CHAIN, genesis_hash=GENESIS,
+                key_id=receiver.current_key_id,
+            )
+            first = submitter.submit(_chain(4), submitted_at=1.0)
+            second = submitter.submit(_chain(6), submitted_at=2.0)
+            self.assertIsInstance(first, Receipt)
+            self.assertIsInstance(second, Receipt)
+            self.assertEqual([r.length for r in receiver.history], [4, 6])
+
+
 class TestEndToEnd(unittest.TestCase):
     def test_chain_to_signed_checkpoint_verifiable_from_public_material(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

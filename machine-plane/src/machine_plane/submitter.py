@@ -36,6 +36,7 @@ class CheckpointSubmitter:
         self.genesis_hash = genesis_hash
         self.key_id = key_id
         self._last_payload_hash: str | None = None
+        self._last_submitted: CheckpointPayload | None = None
 
     def payload_for(
         self, chain: HashChain, *, submitted_at: float | None = None
@@ -59,8 +60,27 @@ class CheckpointSubmitter:
     def submit(
         self, chain: HashChain, *, submitted_at: float | None = None
     ) -> Outcome:
-        """Submit the chain's current state. Does not blind-retry."""
-        outcome = self.sink.submit(self.payload_for(chain, submitted_at=submitted_at))
+        """Submit the chain's current state.
+
+        A retry must be byte-identical, or the receiver sees a different claim at the same
+        length and correctly rejects it as a conflict. Rebuilding the payload after a failed
+        or unanswered submission advances the linkage pointer and breaks exactly the retry
+        case idempotence exists for. So an unchanged chain resubmits the previous payload
+        rather than constructing a new one.
+        """
+        checkpoint = chain.checkpoint()
+        previous = self._last_submitted
+        if (
+            previous is not None
+            and previous.length == checkpoint.length
+            and previous.head_hash == checkpoint.head_hash
+        ):
+            payload = previous
+        else:
+            payload = self.payload_for(chain, submitted_at=submitted_at)
+            self._last_submitted = payload
+
+        outcome = self.sink.submit(payload)
         if isinstance(outcome, Receipt):
             # Only a genuinely accepted checkpoint advances the linkage. A Pending leaves
             # it unchanged so the next attempt chains to the same predecessor.
