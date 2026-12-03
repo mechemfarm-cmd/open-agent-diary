@@ -130,6 +130,7 @@ def verify_store(
     *,
     against: HashChain | None = None,
     checkpoint=None,
+    genesis_at: float | None = None,
 ) -> VerifyResult:
     """Verify the store against a previously recorded chain, or against a checkpoint.
 
@@ -145,7 +146,17 @@ def verify_store(
             "compared against itself and would always pass. Supply a previously "
             "recorded chain (against=...) or a checkpoint (checkpoint=...)."
         )
-    rebuilt = build_from_store(store_root)
+    # The rebuilt chain has to have the same shape as the witness, or the comparison
+    # reports a difference that is really a disagreement about construction. Found on
+    # the real store: a checkpoint taken from a genesis-bearing chain (2,523 links) was
+    # checked against a chain rebuilt without genesis (2,522) and reported TRUNCATED on
+    # an intact store. A check that cries wolf on good data is worse than no check.
+    if genesis_at is None and against is not None:
+        marker = genesis_link(against)
+        if marker is not None:
+            genesis_at = marker.recorded_at
+
+    rebuilt = build_from_store(store_root, genesis_at=genesis_at)
     if against is not None:
         return compare(against, rebuilt)
     return verify(rebuilt, checkpoint=checkpoint)

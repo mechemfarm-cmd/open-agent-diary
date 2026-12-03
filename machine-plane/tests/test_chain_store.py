@@ -247,6 +247,41 @@ class TestTheHonestBoundary(ChainStoreTestCase):
             IntegrityStatus.TRUNCATED,
         )
 
+    def test_a_genesis_chain_verifies_against_its_own_checkpoint(self) -> None:
+        """Regression: an intact store must not be reported as truncated.
+
+        The checkpoint was taken from a genesis-bearing chain; rebuilding without genesis
+        produced one fewer link and a false TRUNCATED. A check that cries wolf on good
+        data is worse than no check, because it trains the operator to ignore it.
+        """
+        self.write(self.default_corpus(4))
+        chain = build_from_store(self.store, genesis_at=1_800_000_000.0)
+        checkpoint = chain.checkpoint(taken_at=1.0)
+        self.assertEqual(
+            verify_store(
+                self.store, checkpoint=checkpoint, genesis_at=1_800_000_000.0
+            ).status,
+            IntegrityStatus.OK,
+        )
+
+    def test_genesis_is_derived_from_a_recorded_witness(self) -> None:
+        """No need to remember the genesis time when a witness is supplied."""
+        self.write(self.default_corpus(4))
+        chain = build_from_store(self.store, genesis_at=1_800_000_000.0)
+        self.assertEqual(
+            verify_store(self.store, against=chain).status, IntegrityStatus.OK
+        )
+
+    def test_a_genesis_chain_still_catches_deletion(self) -> None:
+        corpus = self.default_corpus(4)
+        self.write(corpus)
+        chain = build_from_store(self.store, genesis_at=1_800_000_000.0)
+        del corpus[2]
+        self.write(corpus)
+        self.assertEqual(
+            verify_store(self.store, against=chain).status, IntegrityStatus.TRUNCATED
+        )
+
     def test_growth_past_the_recorded_chain_is_allowed(self) -> None:
         """New records arriving is not tampering."""
         corpus = self.default_corpus(3)
