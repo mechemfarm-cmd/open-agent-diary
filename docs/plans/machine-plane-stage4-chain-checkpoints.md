@@ -145,7 +145,108 @@ the specifics — never a repaired chain.
 - No chaining of the legacy store.
 - No retention policy — only the requirement that retention be visible to the chain.
 
-## 6. Staging and approvals
+## 6. The trust architecture: three roles, three modes
+
+### 6.1 Roles, and no hostnames
+
+Three roles, and the design names none of them after a machine:
+
+| Role | Runs | Holds |
+| --- | --- | --- |
+| **Monitored host** | agent, recorder, evidence store, local chain | no private key, ever |
+| **Checkpoint host** | receiver, append-only checkpoint history | the private Ed25519 key |
+| **Verifier** | reads public key, checkpoint history, local chain | nothing secret |
+
+No hostname appears in the design or the code. Which machine plays which role is deployment
+configuration. Naming a specific machine would make the product a description of one
+household's setup rather than a system.
+
+### 6.2 The sink contract
+
+The chain depends on a contract, not on a transport:
+
+```
+CheckpointSink
+    submit(payload) -> Receipt | Pending | Rejected
+```
+
+A `Receipt` carries chain id, key id, length, head hash, submitted time, receipt time, and
+the signature. `Pending` exists because an unavailable sink is a normal state, not an
+exception (§6.6).
+
+Transports are interchangeable behind that contract: a restricted SSH receiver, HTTPS with
+client authentication, a write-only SFTP drop, append-only object storage, another
+appliance. Restricted SSH is the first implementation because it is the smallest thing that
+can be made write-only — not because it is the architecture.
+
+### 6.3 The receiver is not a blind signing oracle
+
+This requirement decides whether the words mean anything. A host that signs whatever the
+monitored host sends can be driven by a compromised agent: submit a fabricated checkpoint,
+collect a signature, and the forgery is now authenticated.
+
+The receiver must enforce, on every submission:
+
+- **chain id** — known, and the one this key is associated with;
+- **key id** — known, and current or explicitly retired;
+- **monotonic length** — never accept a checkpoint shorter than the last accepted one;
+- **no conflict at an accepted position** — a different head hash at an already accepted
+  length is a rejection, not an update;
+- **duplicate idempotence** — an identical resubmission returns the original receipt;
+- **previous-checkpoint linkage** — the payload must chain to the last accepted checkpoint,
+  not merely be plausible in isolation;
+- **known genesis identity** — a submission claiming a different genesis is rejected;
+- **append-only storage** — nothing accepted is deleted or rewritten;
+- **explicit rotation** — a new key is a recorded, versioned event;
+- **durable commit** — fsync before acknowledging;
+- **unavailable sink** — reported as pending, never approximated.
+
+### 6.4 Notarized is not audit, and the naming must follow
+
+A checkpoint signed by a host that only saw a payload the monitored host supplied is an
+**off-box notarized checkpoint**. It proves the payload existed and was signed. It does not
+prove the checkpoint corresponds to the evidence chain, because the host never looked at the
+chain.
+
+For the stronger claim, the checkpoint host must independently verify enough chain material
+to establish that correspondence. Until it does, the product says *notarized*, not
+*independent audit evidence* — the same distinction already drawn between evidence and
+legacy, stated at the point of use rather than in a footnote.
+
+### 6.5 Three supported modes
+
+**1. Independent checkpoint mode.** Separately configured checkpoint host satisfying §6.3.
+Only this mode can eventually support evidence claims, and only once §6.4 is satisfied too.
+
+**2. Local-only mode.** One-machine users are still supported. The chain runs, and the
+product reports exactly this, without softening:
+
+```
+Integrity: OBSERVABILITY ONLY
+Reason: no independent checkpoint sink configured
+```
+
+It must not call local-only chain state audit evidence, and must not degrade silently into
+weaker wording.
+
+**3. User-provided external sink.** Any implementation of the contract satisfies it.
+
+### 6.6 When the sink is unavailable
+
+An unavailable sink is a state, not an error path. The monitored host records the checkpoint
+as **pending** and reports the degradation explicitly; the description of the system drops
+back to observability for that interval and returns only when a submission is actually
+accepted. A sleeping laptop or a powered-down host therefore produces a visible pending
+range, not a silent gap in the guarantee.
+
+### 6.7 First transport
+
+Restricted SSH with the receiver as a forced command: no shell, no PTY, no port/agent/X11
+forwarding, no user rc; payload on stdin, response on stdout; the monitored host holds a
+submission credential and nothing else; the receiver cannot be used to list, read, delete or
+overwrite checkpoint history. These are properties to test, not intentions to document.
+
+## 7. Staging and approvals
 
 1. **This proposal** — review, and a decision on the off-box sink (§3.3).
 2. **Implementation** on a branch, with tests. Nothing deployed.
@@ -157,9 +258,9 @@ the specifics — never a repaired chain.
 Deployment is the gate. Code and tests are reversible; a live genesis against the certified
 baseline is not.
 
-## 7. Open questions for review
+## 8. Open questions for review
 
-1. **Off-box sink.** The existing `JsonlCheckpointSink` is transport-agnostic. Which host
+1. **Checkpoint host and transport.** The existing `JsonlCheckpointSink` is transport-agnostic. Which host
    receives checkpoints, and is its trust domain honestly `SEPARATE_HOST`?
 2. **Genesis.** Chain the existing 2,522 records with the limitation stated, or begin with
    new records only?
@@ -173,7 +274,7 @@ baseline is not.
 
 ---
 
-## 8. Implementation record
+## 9. Implementation record
 
 | Item | Commit | State |
 | --- | --- | --- |
@@ -215,4 +316,4 @@ The original store was read only through a copy: same size, same mtime, same SHA
 `2b094189d567...` as certified on 2026-11-30.
 
 *Not deployed. No genesis has been written against the live store. §3.4 and §3.5 remain
-design, and the six questions in §7 are still open.*
+design, and the questions in §8 are still open.*
