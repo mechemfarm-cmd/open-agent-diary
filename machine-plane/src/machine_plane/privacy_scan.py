@@ -41,6 +41,7 @@ LIFECYCLE_KEYS = frozenset(
         "records",
         "dropped_this_run",
         "capture_mode",
+        "segment_id",
         "producer_out_of_scope",
         "error",
         "sealed_on_recovery",
@@ -64,6 +65,7 @@ NUMERIC_OR_ENUM_KEYS = frozenset(
         "records",
         "dropped_this_run",
         "capture_mode",
+        "segment_id",
         "producer_out_of_scope",
         "protection_level",
         "supervisor_mode",
@@ -281,7 +283,7 @@ def account_segment(
     counts = Counts(
         scope_in_segment=scope_inode,
         scope_requested=expected_scope is not None,
-        capture_mode=header_mode or "filtered",
+        capture_mode=header_mode or "unknown",
     )
     counts.gaps += unreadable
     counts.unreadable += unreadable

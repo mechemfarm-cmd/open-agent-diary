@@ -61,6 +61,24 @@ def _producer_module() -> Path:
     return Path(machine_plane.__file__).parent / "producers" / "linux_ebpf.py"
 
 
+#: Where each import mode reads and writes. One definition, because the rebuild's
+#: destination plan has to match this exactly — a migration that installs to a path
+#: nothing consumes reports success while changing nothing.
+STORE_ROOT = Path("/var/lib/machine-plane/store")
+
+
+def default_store_path(*, control: bool = False, legacy: bool = False) -> Path:
+    if control and legacy:
+        raise ValueError("control and legacy are different stores")
+    if control:
+        return STORE_ROOT / "control" / "events.ndjson"
+    if legacy:
+        return STORE_ROOT / "legacy" / "events.ndjson"
+    # Evidence keeps the top-level path: the importer already reads it and the live file
+    # is already there.
+    return STORE_ROOT / "events.ndjson"
+
+
 def _refuse(refused_dir: Path, segment: Path, scan) -> Path:
     """Record a refusal next to the store, where the importer may write."""
     refused_dir.mkdir(parents=True, exist_ok=True)
@@ -91,18 +109,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scope", default=None, help="scope whose events count as attributable")
     parser.add_argument("--recorder", default="machine-plane-recorder")
     parser.add_argument(
+        "--legacy",
+        action="store_true",
+        help="import segments with no recorded capture mode into the legacy store; "
+        "they are not workload evidence and never enter the evidence store",
+    )
+    parser.add_argument(
         "--control",
         action="store_true",
         help="import control-run segments into the control store; never the "
         "workload-evidence store",
     )
     args = parser.parse_args(argv)
+    if args.control and args.legacy:
+        parser.error("--control and --legacy are different stores; pick one")
     if args.store is None:
-        args.store = (
-            "/var/lib/machine-plane/store/control/events.ndjson"
-            if args.control
-            else "/var/lib/machine-plane/store/events.ndjson"
-        )
+        args.store = str(default_store_path(control=args.control, legacy=args.legacy))
     if args.control and args.recorder:
         pass  # control runs still use the same recorder id; the mode separates them
 
@@ -135,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     segment_scopes: set[str] = set()
     imported_total = duplicates_total = refused_records = already_total = 0
     refused: list[str] = []
+    mode_skipped: list[str] = []
 
     def accumulate(total: Counts, part: Counts) -> None:
         total.lifecycle += part.lifecycle
@@ -168,20 +191,46 @@ def main(argv: list[str] | None = None) -> int:
         # Modes do not mix, in either direction. A control segment counted as
         # workload evidence overstates what the workload did; a filtered segment in
         # the control store would make the comparison meaningless.
+        # Skip, do not abort. One segment of the wrong mode is a reason to refuse
+        # that segment; it is not a reason to leave every later segment unimported.
+        # Returning here meant a stale control artifact in the spool silently
+        # starved every capture that sorted after it.
+        # A segment with no recorded mode is not filtered evidence. It predates the
+        # mode field, so nobody said what it was; relabelling it would turn a
+        # host-wide capture into an apparent workload measurement.
+        if counts.capture_mode == "unknown" and not args.legacy:
+            print(
+                f"  REFUSED {segment.name}: no capture mode recorded — this predates "
+                "mode provenance and cannot be read as workload evidence. Import it "
+                "with --legacy into the legacy store if it must be kept.",
+                file=sys.stderr,
+            )
+            mode_skipped.append(segment.name)
+            continue
+        if args.legacy and counts.capture_mode != "unknown":
+            print(
+                f"  REFUSED {segment.name}: has capture_mode="
+                f"{counts.capture_mode}, so it is not legacy",
+                file=sys.stderr,
+            )
+            mode_skipped.append(segment.name)
+            continue
         if args.control and counts.capture_mode != "control":
             print(
                 f"  REFUSED {segment.name}: not a control run "
                 f"(capture_mode={counts.capture_mode})",
                 file=sys.stderr,
             )
-            return 1
+            mode_skipped.append(segment.name)
+            continue
         if not args.control and counts.capture_mode == "control":
             print(
                 f"  REFUSED {segment.name}: control artifact in the workload-evidence "
                 "path — import it with --control",
                 file=sys.stderr,
             )
-            return 1
+            mode_skipped.append(segment.name)
+            continue
 
         # The scan is a precondition, not a report.
         scan = gate2(segment, recorder_id=args.recorder, probe_fields=gate1.fields)
@@ -243,8 +292,10 @@ def main(argv: list[str] | None = None) -> int:
     if refused:
         print(f"\nrefused segments: {len(refused)} — not imported as evidence",
               file=sys.stderr)
-        return 1
-    return 0
+    if mode_skipped:
+        print(f"\nskipped for mode mismatch: {len(mode_skipped)} — left in the spool",
+              file=sys.stderr)
+    return 1 if (refused or mode_skipped) else 0
 
 if __name__ == "__main__":
     sys.exit(main())
