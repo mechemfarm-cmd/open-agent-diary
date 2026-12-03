@@ -1,7 +1,8 @@
 # Machine plane — chain and checkpoint integration with the rebuilt store
 
-**Status: proposal. Nothing here is implemented or deployed.** The live evidence store is
-read-only input to this design, not a target of it.
+**Status: §3.1-3.3 implemented on `feature/machine-plane-core`; not deployed, and not yet
+run against the live store.** §3.4 and §3.5 remain design. The live evidence store has
+been read only through a copy, and is unchanged.
 
 ---
 
@@ -172,6 +173,46 @@ baseline is not.
 
 ---
 
-*Proposal only. Nothing in §3 is implemented, nothing has been deployed, and the live
-evidence store has not been opened for write. The 2,522-record baseline remains exactly as
-certified on 2026-11-30.*
+## 8. Implementation record
+
+| Item | Commit | State |
+| --- | --- | --- |
+| §3.3 signing | `2779cca` | implemented, 19 tests |
+| §3.1 evidence only + §3.2 genesis | `d472d17` | implemented |
+| false-truncation fix | `97c8c59` | implemented, regression tested |
+| §3.4 retention visibility | — | design only |
+| §3.5 restore refusal | — | partial: `compare()` detects truncation and modification |
+
+**Two defects were found by writing the tests and the dry run, not by reading the code:**
+
+1. The first `verify_store()` built the chain from the store and verified it against
+   itself. That passes for any well-formed store, including a rewritten, reordered or
+   trimmed one — a function reporting health it had not established. It now refuses
+   without a previously recorded chain or a checkpoint.
+2. A checkpoint taken from a genesis-bearing chain records 2,523 links. Rebuilding without
+   genesis produced 2,522 and reported `TRUNCATED` on an intact store. A false alarm on
+   good data is worse than no check: it trains the operator to ignore it.
+
+**Read-only dry run against a copy of the real store:**
+
+```
+links        2,523  (1 genesis + 2,522 records)
+built in     0.09s
+head hash    f07f5e1e245c39bfcd103b2e6b2744f4...
+checkpoint   length=2,523
+
+internal integrity    ok
+vs its checkpoint     ok
+vs a recorded copy    ok
+
+after deleting ONE real record from the copy:
+  internal integrity  ok          <- proves nothing, by design
+  vs its checkpoint   truncated
+  vs a recorded copy  truncated
+```
+
+The original store was read only through a copy: same size, same mtime, same SHA-256
+`2b094189d567...` as certified on 2026-11-30.
+
+*Not deployed. No genesis has been written against the live store. §3.4 and §3.5 remain
+design, and the six questions in §7 are still open.*
