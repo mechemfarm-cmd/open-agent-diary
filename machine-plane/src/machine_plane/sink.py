@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 GENESIS_SENTINEL = "0" * 64
@@ -79,9 +81,11 @@ class Receipt:
     signature: str
     payload_hash: str
     public_key_hex: str
+    payload: dict
 
     def to_dict(self) -> dict:
         return {
+            "payload": self.payload,
             "chain_id": self.chain_id,
             "key_id": self.key_id,
             "length": self.length,
@@ -110,6 +114,71 @@ class Rejected:
 
 
 Outcome = Receipt | Pending | Rejected
+
+
+class CheckpointStore(Protocol):
+    """Append-only storage for accepted checkpoints.
+
+    ``append`` must be durable before it returns. A receipt acknowledges that a checkpoint
+    exists somewhere that survives power loss; returning one for a line still sitting in a
+    buffer is a false claim, and the failure would only show up after the crash it was meant
+    to protect against.
+    """
+
+    def append(self, receipt: Receipt) -> None: ...
+
+    def history(self) -> tuple[Receipt, ...]: ...
+
+
+class MemoryCheckpointStore:
+    """Non-durable, for tests and for the default receiver. Says so in its name."""
+
+    def __init__(self) -> None:
+        self._receipts: list[Receipt] = []
+
+    def append(self, receipt: Receipt) -> None:
+        self._receipts.append(receipt)
+
+    def history(self) -> tuple[Receipt, ...]:
+        return tuple(self._receipts)
+
+
+class JsonlCheckpointStore:
+    """Append-only ndjson, fsynced before ``append`` returns.
+
+    Never truncates, never rewrites: history is opened O_APPEND and each line is flushed and
+    fsynced, then the directory is fsynced on creation so the file itself is durable rather
+    than merely its contents.
+    """
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        self.path = Path(path)
+        self._created = self.path.exists()
+
+    def append(self, receipt: Receipt) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(receipt.to_dict(), sort_keys=True) + "\n"
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if not self._created:
+            self._created = True
+            dir_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+
+    def history(self) -> tuple[Receipt, ...]:
+        if not self.path.exists():
+            return ()
+        with open(self.path, "r", encoding="utf-8") as handle:
+            return tuple(
+                Receipt(**json.loads(line)) for line in handle if line.strip()
+            )
 
 
 class CheckpointSink(Protocol):
@@ -143,13 +212,23 @@ class NotarizingReceiver:
     chain_id: str
     genesis_hash: str
     signer: object
-    history: list[Receipt] = field(default_factory=list)
+    store: "CheckpointStore | None" = None
     retired_key_ids: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        if self.store is None:
+            self.store = MemoryCheckpointStore()
 
     # -- helpers ---------------------------------------------------------
 
+    @property
+    def history(self) -> tuple[Receipt, ...]:
+        """Accepted checkpoints, oldest first, from the store."""
+        return self.store.history()  # type: ignore[union-attr]
+
     def _last(self) -> Receipt | None:
-        return self.history[-1] if self.history else None
+        history = self.history
+        return history[-1] if history else None
 
     @property
     def current_key_id(self) -> str:
@@ -223,11 +302,53 @@ class NotarizingReceiver:
             signature=signature,
             payload_hash=payload.payload_hash,
             public_key_hex=self.signer.public_key_hex,  # type: ignore[attr-defined]
+            payload=payload.to_dict(),
         )
-        self.history.append(receipt)
+        # Durable before acknowledging. If this raises, no receipt is returned.
+        self.store.append(receipt)  # type: ignore[union-attr]
         return receipt
 
     # -- what a verifier needs ------------------------------------------
 
     def public_key_hex(self) -> str:
         return self.signer.public_key_hex  # type: ignore[attr-defined]
+
+
+def payload_of(receipt: Receipt) -> CheckpointPayload:
+    """The claim a receipt attests, reconstructed from the receipt alone."""
+    return CheckpointPayload(**receipt.payload)
+
+
+def verify_receipt(receipt: Receipt) -> bool:
+    """Check a receipt using only what the receipt carries.
+
+    Two things must hold, and the second is the one that is easy to forget:
+
+    1. the signature covers the recorded payload;
+    2. the receipt's own summary fields agree with that payload.
+
+    Without (2) a verifier reading ``receipt.head_hash`` would be trusting an unsigned
+    number: the signed bytes could be perfectly valid while the human-readable summary beside
+    them said something else. A proof that does not cover the claim it appears to vouch for is
+    the most misleading kind of proof.
+    """
+    payload = payload_of(receipt)
+    if not verify_payload(
+        payload.canonical_bytes(), receipt.signature, receipt.public_key_hex
+    ):
+        return False
+    if receipt.payload_hash != payload.payload_hash:
+        return False
+    return (
+        receipt.chain_id == payload.chain_id
+        and receipt.key_id == payload.key_id
+        and receipt.length == payload.length
+        and receipt.head_hash == payload.head_hash
+    )
+
+
+def verify_payload(payload: bytes, signature: str, public_key_hex: str) -> bool:
+    """Deferred to the signing module so signature checking has one implementation."""
+    from .signing import verify
+
+    return verify(payload, signature, public_key_hex)

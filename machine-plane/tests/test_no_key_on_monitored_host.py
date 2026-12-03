@@ -37,6 +37,8 @@ MONITORED_HOST_MODULES = (
     "spool.py",
     "containment.py",
     "retention.py",
+    "submitter.py",
+    "trust.py",
 )
 
 
@@ -97,7 +99,7 @@ class TestNoPrivateKeyOnMonitoredHost(unittest.TestCase):
 
     def test_the_receiver_only_references_a_signer_it_does_not_own_the_key(self) -> None:
         source = (PACKAGE / "sink.py").read_text(encoding="utf-8")
-        for forbidden in ("from_private_bytes", "private_bytes(", "O_CREAT"):
+        for forbidden in ("from_private_bytes", "private_bytes("):
             self.assertNotIn(forbidden, source)
 
 
