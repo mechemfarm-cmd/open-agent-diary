@@ -315,6 +315,54 @@ Defects 3 and the earlier payload version are the same class, and the second was
 after the first was fixed: **is every field the proof displays actually covered by the
 proof?** The property tests now ask it of the whole receipt.
 
+### Transport and checkpoint-host deployment
+
+| Item | Commit | State |
+| --- | --- | --- |
+| restricted SSH transport | `79ac005` | implemented, 17 tests |
+| validity floor on the first checkpoint | `523b8bf` | fixed |
+| test helper repaired the values under test | `22a8901` | fixed |
+
+**Deployment, steps 1-4 of the review's nine.** The checkpoint host runs the receiver from an
+isolated venv on Python 3.12.16 with the signing extra; the private key was generated there
+and has never existed anywhere else. Emily holds a submission credential and no key material:
+a filesystem search found none, the key id and public key appear nowhere in its tree, and the
+monitored-host guard tests pass.
+
+Genesis is **declared, not observed**: the receiver must pin a genesis hash, but the genesis
+link's hash includes its timestamp, so the hash did not exist until genesis was created. The
+declared origin is `2026-12-04T00:00:00Z`, giving genesis hash
+`27675f09315cdfcf58a8bab262896df2a764d0c4c037c389ced43baff97a9d5a`. This depends only on the
+declared instant and the chain id, so it is knowable before genesis exists and the receiver is
+configured before anything is submitted rather than learning its origin from the first thing
+it sees. At the window the hash is recomputed and must match; a mismatch refuses.
+
+The restrictions were tested rather than assumed: no shell through the submission key, PTY
+refused, agent forwarding produces the receiver not a shell, no key material returned, and the
+receiver answers a real request with a receipt timestamped by its own clock.
+
+**A defect found by that verification.** A probe of length 0 with head hash `"x"` was
+**accepted**, because it was the first checkpoint and nothing precedes the first checkpoint to
+constrain it. It became the accepted head, so the real submission would have arrived with no
+predecessor and been rejected for broken linkage — a test probe permanently poisoning the
+store, presenting as a submitter bug. A first checkpoint is the weakest moment in the
+protocol: nothing precedes it, so nothing constrains it. It now has a floor: length >= 1, and
+the head hash must be a SHA-256 digest.
+
+**Steps 5-7, through the real transport against the real receiver, on an isolated test chain
+with its own store and credential, both removed afterwards.** Submit accepted; receipt verified
+from public material alone; `received_at` from the checkpoint host's clock, distinct from
+`submitted_at`; duplicate idempotent with no second entry; conflict rejected; replay rejected by
+monotonicity; unavailable transport produced `Pending`. Cleanup verified: production store
+absent, test entry and store removed, test credential removed.
+
+**Open defect from step 7: the submitter cannot survive a restart.** A fresh submitter has no
+memory of the last accepted checkpoint, sends no predecessor, and is correctly refused for
+broken linkage. So after any restart of the monitored host's submitter it can never submit
+again, permanently, and the write-only transport gives it no way to ask. Two candidate fixes
+are with review: persist the last accepted payload hash locally, or let a rejection carry the
+expected predecessor. This is not yet implemented.
+
 ### The residual, settled
 
 A compromised agent can submit a well-linked but fabricated head at a new length, and the
