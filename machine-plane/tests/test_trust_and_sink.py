@@ -99,18 +99,18 @@ class ReceiverTestCase(unittest.TestCase):
         return hashlib.sha256(label.encode()).hexdigest()
 
     def payload(self, *, length: int, head: str = "h1", prev=None, **over) -> CheckpointPayload:
+        # `head` is a label and becomes a digest; a head_hash passed through **over is
+        # taken literally, so invalid values can be tested as invalid.
         base = dict(
             chain_id=CHAIN,
             key_id=self.receiver.current_key_id,
             length=length,
-            head_hash=head,
+            head_hash=self.digest(head),
             submitted_at=1_700_000_000.0 + length,
             genesis_hash=GENESIS,
             prev_checkpoint_hash=prev,
         )
         base.update(over)
-        if isinstance(base.get("head_hash"), str) and len(base["head_hash"]) != 64:
-            base["head_hash"] = self.digest(base["head_hash"])
         return CheckpointPayload(**base)
 
     def accept_first(self) -> Receipt:
