@@ -180,6 +180,88 @@ class TestRetrySafety(unittest.TestCase):
             self.assertEqual([r.length for r in receiver.history], [4, 6])
 
 
+class TestRestartResumes(unittest.TestCase):
+    """A restart must not end the submitter's ability to submit, permanently."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.signer = Ed25519Signer.generate(self.dir / "key")
+        self.store = JsonlCheckpointStore(self.dir / "cp.ndjson")
+        self.state = self.dir / "submitter-state.json"
+
+    def receiver(self) -> NotarizingReceiver:
+        return NotarizingReceiver(
+            chain_id=CHAIN, genesis_hash=GENESIS, signer=self.signer, store=self.store
+        )
+
+    def submitter(self, receiver) -> CheckpointSubmitter:
+        return CheckpointSubmitter(
+            receiver, chain_id=CHAIN, genesis_hash=GENESIS,
+            key_id=receiver.current_key_id, state_file=self.state,
+        )
+
+    def test_a_restarted_submitter_can_still_submit(self) -> None:
+        """The defect this exists for: without persisted linkage the next submit fails."""
+        first = self.receiver()
+        a = self.submitter(first)
+        self.assertIsInstance(a.submit(_chain(4), submitted_at=1.0), Receipt)
+
+        # A new process, same state file. It must resume, not start from nothing.
+        second = self.receiver()
+        b = self.submitter(second)
+        outcome = b.submit(_chain(6), submitted_at=2.0)
+        self.assertIsInstance(outcome, Receipt)
+        self.assertEqual([r.length for r in second.history], [4, 6])
+
+    def test_without_a_state_file_a_restart_cannot_link(self) -> None:
+        """The documented failure mode, pinned so it cannot return unnoticed."""
+        first = self.receiver()
+        a = CheckpointSubmitter(first, chain_id=CHAIN, genesis_hash=GENESIS,
+                                key_id=first.current_key_id)
+        a.submit(_chain(4), submitted_at=1.0)
+
+        second = self.receiver()
+        b = CheckpointSubmitter(second, chain_id=CHAIN, genesis_hash=GENESIS,
+                                key_id=second.current_key_id)
+        outcome = b.submit(_chain(6), submitted_at=2.0)
+        self.assertIsInstance(outcome, Rejected)
+        self.assertEqual(outcome.rule, "linkage")
+
+    def test_the_state_file_records_the_accepted_hash(self) -> None:
+        receiver = self.receiver()
+        receipt = self.submitter(receiver).submit(_chain(4), submitted_at=1.0)
+        saved = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(saved["last_payload_hash"], receipt.payload_hash)
+
+    def test_a_pending_submission_does_not_advance_the_state(self) -> None:
+        submitter = CheckpointSubmitter(
+            UnavailableSink(), chain_id=CHAIN, genesis_hash=GENESIS,
+            key_id="k", state_file=self.state,
+        )
+        self.assertIsInstance(submitter.submit(_chain(4), submitted_at=1.0), Pending)
+        self.assertFalse(self.state.exists())
+
+    def test_an_operator_can_recover_linkage_explicitly(self) -> None:
+        """For a lost state file: deliberate, not guessed."""
+        first = self.receiver()
+        a = CheckpointSubmitter(first, chain_id=CHAIN, genesis_hash=GENESIS,
+                                key_id=first.current_key_id)
+        receipt = a.submit(_chain(4), submitted_at=1.0)
+
+        second = self.receiver()
+        b = self.submitter(second)
+        b.adopt_linkage(receipt.payload_hash)
+        self.assertIsInstance(b.submit(_chain(6), submitted_at=2.0), Receipt)
+
+    def test_unreadable_state_is_treated_as_absent_not_guessed(self) -> None:
+        self.state.write_text("{ not json", encoding="utf-8")
+        receiver = self.receiver()
+        submitter = self.submitter(receiver)
+        self.assertIsNone(submitter.last_accepted_payload_hash)
+
+
 class TestEndToEnd(unittest.TestCase):
     def test_chain_to_signed_checkpoint_verifiable_from_public_material(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

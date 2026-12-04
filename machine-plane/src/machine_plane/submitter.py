@@ -14,7 +14,10 @@ observability for that interval (``trust.state_for``).
 
 from __future__ import annotations
 
+import json
+import os
 import time
+from pathlib import Path
 
 from .chain import HashChain
 from .sink import CheckpointPayload, CheckpointSink, Outcome, Receipt
@@ -30,13 +33,53 @@ class CheckpointSubmitter:
         chain_id: str,
         genesis_hash: str,
         key_id: str,
+        state_file: str | os.PathLike[str] | None = None,
     ) -> None:
         self.sink = sink
         self.chain_id = chain_id
         self.genesis_hash = genesis_hash
         self.key_id = key_id
-        self._last_payload_hash: str | None = None
+        self.state_file = Path(state_file) if state_file is not None else None
         self._last_submitted: CheckpointPayload | None = None
+        # Without this the submitter cannot link after a restart: a fresh instance has no
+        # memory of the last accepted checkpoint, so every submission is refused for broken
+        # linkage -- permanently, because the transport is write-only and it cannot ask.
+        self._last_payload_hash: str | None = self._load_linkage()
+
+    # -- linkage state ---------------------------------------------------
+
+    def _load_linkage(self) -> str | None:
+        if self.state_file is None or not self.state_file.is_file():
+            return None
+        try:
+            return json.loads(self.state_file.read_text(encoding="utf-8")).get(
+                "last_payload_hash"
+            )
+        except (OSError, ValueError):
+            # Unreadable state is treated as absent. Guessing a predecessor would be worse
+            # than refusing: a wrong linkage looks like a conflict against our own history.
+            return None
+
+    def _save_linkage(self, payload_hash: str) -> None:
+        if self.state_file is None:
+            return
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.state_file.with_suffix(self.state_file.suffix + ".tmp")
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump({"last_payload_hash": payload_hash}, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, self.state_file)
+
+    def adopt_linkage(self, payload_hash: str) -> None:
+        """Recover from a lost state file, explicitly.
+
+        The operator supplies the last accepted payload hash, read from the checkpoint
+        host's history. This is a deliberate act rather than an automatic guess, because a
+        wrong predecessor produces a conflict against our own past.
+        """
+        self._last_payload_hash = payload_hash
+        self._save_linkage(payload_hash)
 
     def payload_for(
         self, chain: HashChain, *, submitted_at: float | None = None
@@ -83,8 +126,10 @@ class CheckpointSubmitter:
         outcome = self.sink.submit(payload)
         if isinstance(outcome, Receipt):
             # Only a genuinely accepted checkpoint advances the linkage. A Pending leaves
-            # it unchanged so the next attempt chains to the same predecessor.
+            # it unchanged so the next attempt chains to the same predecessor. Persisted
+            # before returning, so a crash immediately afterwards does not lose it.
             self._last_payload_hash = outcome.payload_hash
+            self._save_linkage(outcome.payload_hash)
         return outcome
 
     @property
