@@ -13,6 +13,12 @@ authors = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+# Signing is optional on purpose: the package installs and runs without it, and the signing
+# module refuses rather than degrading. The private key belongs on the independent
+# checkpoint host, never on the monitored host.
+signing = ["cryptography>=41"]
+
 [project.scripts]
 machine-plane = "machine_plane.cli:main"
 machine-plane-recorder = "machine_plane.recorder_cli:main"
