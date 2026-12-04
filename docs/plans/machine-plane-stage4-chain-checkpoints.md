@@ -1,8 +1,9 @@
 # Machine plane — chain and checkpoint integration with the rebuilt store
 
-**Status: §3.1-3.3 implemented on `feature/machine-plane-core`; not deployed, and not yet
-run against the live store.** §3.4 and §3.5 remain design. The live evidence store has
-been read only through a copy, and is unchanged.
+**Status: the notarization product is implemented on `feature/machine-plane-core` with a
+restricted transport and 516 passing tests. Not deployed, no genesis written.** §3.4 and
+§3.5 remain design. The live evidence store has been read only through a copy, and is
+unchanged. It is not audit, and must not be called that.
 
 ---
 
@@ -283,6 +284,48 @@ baseline is not.
 | false-truncation fix | `97c8c59` | implemented, regression tested |
 | §3.4 retention visibility | — | design only |
 | §3.5 restore refusal | — | partial: `compare()` detects truncation and modification |
+
+### Notarization product
+
+| Item | Commit | State |
+| --- | --- | --- |
+| trust states, sink contract, receiver rules | `7b11bd1` | implemented, 27 tests |
+| durable append-only store, submitter | `bf8b72b` | implemented |
+| retry resubmits identical bytes | `09d0f13` | fixed |
+| receipt timestamp from the checkpoint host | `93bead8` | fixed |
+| signature covers the whole receipt | `8928798` | fixed |
+| restricted SSH transport | — | implemented, 17 tests |
+
+**Four more defects were found by testing and the dry run:**
+
+3. `verify_receipt()` checked the signature over the payload and stopped, leaving the
+   receipt's own displayed fields — head hash, length, chain id, key id — unsigned. It then
+   checked them separately, which is the same mistake one level up: the proof covered the
+   claim's contents but not the claim's identity.
+4. The submitter rebuilt its payload on every call, so a retry after a dropped response had a
+   different predecessor. Same length, different bytes, correctly rejected as a conflict —
+   which disabled exactly the retry case idempotence exists for.
+5. `received_at` was copied from the submitter's clock, making the "independent timestamp"
+   supplied by the party being notarized. It now comes from the checkpoint host.
+6. A retired key could submit, producing a receipt whose payload key id and receipt key id
+   disagreed — a receipt that fails its own verification. Only the current key may submit;
+   retired keys remain valid for verifying history.
+
+Defects 3 and the earlier payload version are the same class, and the second was found only
+after the first was fixed: **is every field the proof displays actually covered by the
+proof?** The property tests now ask it of the whole receipt.
+
+### The residual, settled
+
+A compromised agent can submit a well-linked but fabricated head at a new length, and the
+chain is rebuilt from the same store, so the claim is internally consistent. The signature
+proves the checkpoint host signed the claim, not that the claim was true.
+
+Per review: this is acceptable for the notarization product and is the notarized/audit line.
+A periodic copy of the chain head would **not** fix it — a receiver seeing only summaries
+cannot distinguish a genuine new head from a fabricated well-linked one, so the extra
+comparison would be ceremony rather than independent evidence. The three states stay
+explicit, and audit remains unavailable until the receiver verifies chain material itself.
 
 **Two defects were found by writing the tests and the dry run, not by reading the code:**
 
