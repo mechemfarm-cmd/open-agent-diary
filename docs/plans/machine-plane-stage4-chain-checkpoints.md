@@ -356,12 +356,24 @@ from public material alone; `received_at` from the checkpoint host's clock, dist
 monotonicity; unavailable transport produced `Pending`. Cleanup verified: production store
 absent, test entry and store removed, test credential removed.
 
-**Open defect from step 7: the submitter cannot survive a restart.** A fresh submitter has no
-memory of the last accepted checkpoint, sends no predecessor, and is correctly refused for
-broken linkage. So after any restart of the monitored host's submitter it can never submit
-again, permanently, and the write-only transport gives it no way to ask. Two candidate fixes
-are with review: persist the last accepted payload hash locally, or let a rejection carry the
-expected predecessor. This is not yet implemented.
+**Defect from step 7, found and fixed: the submitter could not survive a restart.** A fresh
+submitter had no memory of the last accepted checkpoint, sent no predecessor, and was correctly
+refused for broken linkage — so after any restart of the monitored host's submitter it could
+never submit again, permanently, and the write-only transport gave it no way to ask. It would
+have presented as the receiver being broken, and it would have happened the first time the
+monitored host rebooted after genesis.
+
+Fixed at `4376dfd` by persisting the last accepted payload hash in the submitter's own state
+file, written atomically and fsynced before the submission returns and loaded on construction,
+so a restarted process resumes rather than starting from nothing. A `Pending` outcome still
+does not advance the state. Unreadable state is treated as absent rather than guessed, because
+a wrong predecessor looks like a conflict against our own history. For a genuinely lost state
+file there is `adopt_linkage()`, a deliberate operator act taking the hash from the checkpoint
+host's history rather than an automatic guess.
+
+The alternative — letting a rejection carry the expected predecessor — was not taken: it would
+make the receiver reveal something about its own history to the monitored host. It remains
+available as a recovery path if the operator route proves too manual.
 
 ### The residual, settled
 
