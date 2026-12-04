@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from machine_plane.signing import Ed25519Signer, verify
+from machine_plane.sink import verify_receipt
 from machine_plane.sink import (
     GENESIS_SENTINEL,
     CheckpointPayload,
@@ -119,10 +121,31 @@ class TestAcceptance(ReceiverTestCase):
     def test_the_signature_verifies_from_public_material(self) -> None:
         """The verifier holds no secret, so it cannot forge. That is the point."""
         receipt = self.accept_first()
-        payload = self.payload(length=10, head="head10")
-        self.assertTrue(
-            verify(payload.canonical_bytes(), receipt.signature, receipt.public_key_hex)
-        )
+        self.assertTrue(verify_receipt(receipt))
+
+    def test_changing_only_the_receipt_time_fails_verification(self) -> None:
+        """received_at is the independent timestamp. Unsigned, it proves nothing."""
+        receipt = self.accept_first()
+        forged = replace(receipt, received_at=receipt.received_at + 86_400)
+        self.assertFalse(verify_receipt(forged))
+
+    def test_changing_any_identity_field_fails_verification(self) -> None:
+        receipt = self.accept_first()
+        for field, value in (
+            ("chain_id", "other-chain"),
+            ("key_id", "other-key"),
+            ("length", 999),
+            ("head_hash", "f" * 64),
+            ("payload_hash", "e" * 64),
+        ):
+            with self.subTest(field=field):
+                self.assertFalse(verify_receipt(replace(receipt, **{field: value})))
+
+    def test_changing_the_embedded_payload_fails_verification(self) -> None:
+        receipt = self.accept_first()
+        tampered = dict(receipt.payload)
+        tampered["head_hash"] = "f" * 64
+        self.assertFalse(verify_receipt(replace(receipt, payload=tampered)))
 
     def test_received_at_is_the_checkpoint_hosts_clock(self) -> None:
         """The independent timestamp must not be supplied by the party being notarized."""
@@ -229,14 +252,35 @@ class TestRotation(ReceiverTestCase):
 
     def test_rotation_does_not_invalidate_prior_checkpoints(self) -> None:
         """History stays verifiable under the key that signed it."""
-        signed_under = self.receiver.current_key_id
         receipt = self.accept_first()
         self.receiver.rotate(Ed25519Signer.generate(Path(self._tmp.name) / "key2"))
-        # The payload must be rebuilt with the key that signed it, not the current one.
-        payload = self.payload(length=10, head="head10", key_id=signed_under)
-        self.assertTrue(
-            verify(payload.canonical_bytes(), receipt.signature, receipt.public_key_hex)
+        # Historical receipts verify against the public key that signed them.
+        self.assertTrue(verify_receipt(receipt))
+        self.assertEqual(receipt.key_id, receipt.payload["key_id"])
+
+    def test_a_retired_key_cannot_submit(self) -> None:
+        """Accepting one would produce a receipt whose payload and key ids disagree."""
+        retired = self.receiver.current_key_id
+        self.accept_first()
+        new = Ed25519Signer.generate(Path(self._tmp.name) / "key2")
+        self.receiver.rotate(new)
+        outcome = self.receiver.submit(
+            self.payload(length=20, head="head20", key_id=retired)
         )
+        self.assertIsInstance(outcome, Rejected)
+        self.assertEqual(outcome.rule, "key_id")
+        self.assertIn("retired", outcome.detail)
+
+    def test_the_current_key_can_still_submit_after_rotation(self) -> None:
+        first = self.accept_first()
+        new = Ed25519Signer.generate(Path(self._tmp.name) / "key2")
+        self.receiver.rotate(new)
+        outcome = self.receiver.submit(
+            self.payload(length=20, head="head20", prev=first.payload_hash,
+                         key_id=new.key_id)
+        )
+        self.assertIsInstance(outcome, Receipt)
+        self.assertTrue(verify_receipt(outcome))
 
     def test_new_submissions_use_the_new_key(self) -> None:
         first = self.accept_first()

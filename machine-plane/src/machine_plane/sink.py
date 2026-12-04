@@ -22,7 +22,7 @@ import hashlib
 import json
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -83,6 +83,18 @@ class Receipt:
     payload_hash: str
     public_key_hex: str
     payload: dict
+
+    def signable_bytes(self) -> bytes:
+        """The bytes the signature covers: this receipt, minus the signature itself.
+
+        Signing only the payload left every other field unsigned -- received_at included,
+        which is the independent timestamp notarization exists to provide. A receipt whose
+        signature does not cover the receipt is a proof of something adjacent to the claim.
+        """
+        body = self.to_dict()
+        body.pop("signature", None)
+        body.pop("public_key_hex", None)
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
     def to_dict(self) -> dict:
         return {
@@ -252,7 +264,16 @@ class NotarizingReceiver:
     def submit(self, payload: CheckpointPayload) -> Outcome:
         if payload.chain_id != self.chain_id:
             return Rejected("chain_id", f"unknown chain {payload.chain_id!r}")
-        if payload.key_id not in ({self.current_key_id} | self.retired_key_ids):
+        if payload.key_id in self.retired_key_ids:
+            # A retired key must not submit. Accepting one and then signing with the current
+            # key produces a receipt whose payload and receipt key ids disagree -- a receipt
+            # that fails its own verification.
+            return Rejected(
+                "key_id",
+                f"key {payload.key_id!r} is retired; only the current submission key is "
+                f"accepted",
+            )
+        if payload.key_id != self.current_key_id:
             return Rejected("key_id", f"unknown key {payload.key_id!r}")
         if payload.genesis_hash != self.genesis_hash:
             return Rejected(
@@ -292,7 +313,6 @@ class NotarizingReceiver:
                     "submission does not link to the last accepted checkpoint",
                 )
 
-        signature = self.signer.sign(payload.canonical_bytes())  # type: ignore[attr-defined]
         receipt = Receipt(
             chain_id=payload.chain_id,
             key_id=self.current_key_id,
@@ -303,11 +323,16 @@ class NotarizingReceiver:
             # timestamp" the one thing notarization exists to provide, supplied by the party
             # being notarized.
             received_at=time.time(),
-            signature=signature,
+            signature="",
             payload_hash=payload.payload_hash,
             public_key_hex=self.signer.public_key_hex,  # type: ignore[attr-defined]
             payload=payload.to_dict(),
         )
+        # Sign the receipt itself, so every field it shows is covered by the proof.
+        receipt = replace(
+            receipt, signature=self.signer.sign(receipt.signable_bytes())  # type: ignore[attr-defined]
+        )
+
         # Durable before acknowledging. If this raises, no receipt is returned.
         self.store.append(receipt)  # type: ignore[union-attr]
         return receipt
@@ -326,29 +351,18 @@ def payload_of(receipt: Receipt) -> CheckpointPayload:
 def verify_receipt(receipt: Receipt) -> bool:
     """Check a receipt using only what the receipt carries.
 
-    Two things must hold, and the second is the one that is easy to forget:
-
-    1. the signature covers the recorded payload;
-    2. the receipt's own summary fields agree with that payload.
-
-    Without (2) a verifier reading ``receipt.head_hash`` would be trusting an unsigned
-    number: the signed bytes could be perfectly valid while the human-readable summary beside
-    them said something else. A proof that does not cover the claim it appears to vouch for is
-    the most misleading kind of proof.
+    The signature covers the whole receipt — payload, receipt time, and key identity — so a
+    change to any field it displays invalidates it. Signing only the payload left the
+    independent timestamp and the identity fields unsigned: the proof would have been of
+    something adjacent to the claim, which is the most misleading kind of proof.
     """
-    payload = payload_of(receipt)
     if not verify_payload(
-        payload.canonical_bytes(), receipt.signature, receipt.public_key_hex
+        receipt.signable_bytes(), receipt.signature, receipt.public_key_hex
     ):
         return False
-    if receipt.payload_hash != payload.payload_hash:
-        return False
-    return (
-        receipt.chain_id == payload.chain_id
-        and receipt.key_id == payload.key_id
-        and receipt.length == payload.length
-        and receipt.head_hash == payload.head_hash
-    )
+    # Belt and braces: the embedded payload must still hash to the recorded payload hash.
+    # The signature already covers both, so this catches a construction bug, not an attack.
+    return receipt.payload_hash == payload_of(receipt).payload_hash
 
 
 def verify_payload(payload: bytes, signature: str, public_key_hex: str) -> bool:
