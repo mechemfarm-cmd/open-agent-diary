@@ -1,9 +1,10 @@
 # Machine plane — chain and checkpoint integration with the rebuilt store
 
-**Status: the notarization product is implemented on `feature/machine-plane-core` with a
-restricted transport and 516 passing tests. Not deployed, no genesis written.** §3.4 and
-§3.5 remain design. The live evidence store has been read only through a copy, and is
-unchanged. It is not audit, and must not be called that.
+**Status: the notarization product is implemented and deployed, and the first production
+genesis checkpoint is submitted and verified.** The chain is anchored at length 2,523 on
+chain `emily-evidence`. It is **not audit** and must not be called that. §3.4 and §3.5 remain
+design. No further chain extension, key rotation, new capture, deletion or audit claim is
+authorised by the genesis approval.
 
 ---
 
@@ -374,6 +375,37 @@ host's history rather than an automatic guess.
 The alternative — letting a rejection carry the expected predecessor — was not taken: it would
 make the receiver reveal something about its own history to the monitored host. It remains
 available as a recovery path if the operator route proves too manual.
+
+### Genesis completed
+
+Executed 2026-12-04 at 09:30:01 CET inside the approved window, against `baf0f74`. One
+submission, through the dedicated write-only credential, verified from public material alone.
+
+| | |
+| --- | --- |
+| chain id | `emily-evidence` |
+| length | 2,523 (2,522 evidence records + genesis) |
+| head hash | `696f55de98f2be8a04785d54baf3e1cfa1747246b249b68fd3d710a42f3031a6` |
+| payload hash | `3fe66d981ff65b9bce08c08aff2191b396ebdb0a382e9b8b4cc92db129b1ff0e` |
+| genesis | `27675f09315cdfcf58a8bab262896df2a764d0c4c037c389ced43baff97a9d5a` |
+| signature | `b4750c16bdd6b6446eb84511ce00b4442c27d1e8168cf9aa…` |
+| key id | `04f24418710d39b2` |
+| submitted / received | 1796373003 / 1796373004 |
+
+The receipt's `received_at` is one second after `submitted_at` and comes from the checkpoint
+host's own clock, which is the independent timestamp doing the thing it exists to do.
+`predecessor` is `None`, correct for a first checkpoint.
+
+**What this establishes:** an independent host accepted and signed this chain claim at that
+time, under that key. **What it does not:** that the monitored chain is truthful. That is the
+audit line, and this product does not cross it.
+
+The receipt, `identity.json`, `config.json` and the private key (still `0600`) are preserved on
+the checkpoint host. The submitter's linkage state is written on the monitored host. The
+evidence store is unchanged at `2b094189d567…`.
+
+No further chain extension, key rotation, new capture, deletion or audit claim is authorised.
+Future checkpoints use the same receipt and linkage rules and take their own bounded review.
 
 ### The residual, settled
 
