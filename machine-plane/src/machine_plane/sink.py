@@ -21,12 +21,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 GENESIS_SENTINEL = "0" * 64
+
+_DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
+
+
+def is_digest(value: str) -> bool:
+    """A content-derived hash is a SHA-256 digest, and nothing else is."""
+    return isinstance(value, str) and bool(_DIGEST.match(value))
 
 
 def _canonical(payload: "CheckpointPayload") -> bytes:
@@ -279,6 +287,21 @@ class NotarizingReceiver:
             return Rejected(
                 "genesis",
                 "submission claims a different genesis than the one this key attests",
+            )
+
+        # Validity floor. Without it the receiver accepted a first checkpoint of length 0
+        # with a head hash of "x" -- nonsense that then became the accepted head, so the
+        # real submission arrived with no predecessor and was rejected for broken linkage.
+        # A first checkpoint is the weakest moment in the protocol: nothing precedes it, so
+        # nothing constrains it. It needs constraints of its own.
+        if payload.length < 1:
+            return Rejected(
+                "length", "a checkpoint of length 0 describes no chain"
+            )
+        if not is_digest(payload.head_hash):
+            return Rejected(
+                "head_hash",
+                "head hash is not a SHA-256 digest, so it cannot be a chain head",
             )
 
         last = self._last()

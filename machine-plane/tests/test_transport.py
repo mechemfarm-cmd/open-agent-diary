@@ -11,6 +11,7 @@ was not recorded.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -108,10 +109,13 @@ class TestWireFormat(unittest.TestCase):
         self.assertEqual(decode_request(encode_request(payload)), payload)
 
     def _payload(self):
+        import hashlib
+
         from machine_plane.sink import CheckpointPayload
 
         return CheckpointPayload(
-            chain_id=CHAIN, key_id="k", length=1, head_hash="h",
+            chain_id=CHAIN, key_id="k", length=1,
+            head_hash=hashlib.sha256(b"h").hexdigest(),
             submitted_at=1.0, genesis_hash=GENESIS,
         )
 
@@ -185,10 +189,13 @@ class TestTransportIntegration(WireTestCase):
 
 class TestFailureIsPending(unittest.TestCase):
     def payload(self):
+        import hashlib
+
         from machine_plane.sink import CheckpointPayload
 
         return CheckpointPayload(
-            chain_id=CHAIN, key_id="k", length=1, head_hash="h",
+            chain_id=CHAIN, key_id="k", length=1,
+            head_hash=hashlib.sha256(b"h").hexdigest(),
             submitted_at=1.0, genesis_hash=GENESIS,
         )
 
@@ -244,7 +251,8 @@ class TestRetryAndReplayOverTransport(WireTestCase):
 
         replayed = CheckpointPayload(
             chain_id=CHAIN, key_id=self.receiver.current_key_id, length=2,
-            head_hash="h", submitted_at=0.5, genesis_hash=GENESIS,
+            head_hash=hashlib.sha256(b"h").hexdigest(),
+            submitted_at=0.5, genesis_hash=GENESIS,
             prev_checkpoint_hash=None,
         )
         response = json.loads(serve(encode_request(replayed), self.receiver))

@@ -10,6 +10,7 @@ Two groups of tests, and both are about honesty rather than mechanics:
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 import unittest
 from dataclasses import replace
@@ -93,6 +94,10 @@ class ReceiverTestCase(unittest.TestCase):
             chain_id=CHAIN, genesis_hash=GENESIS, signer=self.signer
         )
 
+    def digest(self, label: str) -> str:
+        """A plausible chain head: tests must present claims the receiver can believe."""
+        return hashlib.sha256(label.encode()).hexdigest()
+
     def payload(self, *, length: int, head: str = "h1", prev=None, **over) -> CheckpointPayload:
         base = dict(
             chain_id=CHAIN,
@@ -104,6 +109,8 @@ class ReceiverTestCase(unittest.TestCase):
             prev_checkpoint_hash=prev,
         )
         base.update(over)
+        if isinstance(base.get("head_hash"), str) and len(base["head_hash"]) != 64:
+            base["head_hash"] = self.digest(base["head_hash"])
         return CheckpointPayload(**base)
 
     def accept_first(self) -> Receipt:
@@ -200,6 +207,39 @@ class TestMonotonicityAndReplay(ReceiverTestCase):
         self.assertIsInstance(replayed, Rejected)
         self.assertEqual(replayed.rule, "monotonic")
         self.assertEqual(len(self.receiver.history), 2)
+
+
+class TestValidityFloor(ReceiverTestCase):
+    """The first checkpoint is the weakest moment: nothing precedes it to constrain it."""
+
+    def test_a_zero_length_checkpoint_is_rejected(self) -> None:
+        outcome = self.receiver.submit(self.payload(length=0))
+        self.assertIsInstance(outcome, Rejected)
+        self.assertEqual(outcome.rule, "length")
+
+    def test_a_head_hash_that_is_not_a_digest_is_rejected(self) -> None:
+        outcome = self.receiver.submit(
+            self.payload(length=1, head_hash="x")
+        )
+        self.assertIsInstance(outcome, Rejected)
+        self.assertEqual(outcome.rule, "head_hash")
+
+    def test_a_short_but_hex_looking_head_is_rejected(self) -> None:
+        outcome = self.receiver.submit(self.payload(length=1, head_hash="abc123"))
+        self.assertIsInstance(outcome, Rejected)
+        self.assertEqual(outcome.rule, "head_hash")
+
+    def test_a_plausible_first_checkpoint_is_accepted(self) -> None:
+        outcome = self.receiver.submit(self.payload(length=1, head_hash="a" * 64))
+        self.assertIsInstance(outcome, Receipt)
+
+    def test_a_rejected_first_claim_does_not_become_the_head(self) -> None:
+        """The failure this floor exists for: nonsense becoming the accepted head."""
+        self.receiver.submit(self.payload(length=0))
+        self.assertEqual(len(self.receiver.history), 0)
+        real = self.receiver.submit(self.payload(length=2523, head_hash="b" * 64))
+        self.assertIsInstance(real, Receipt)
+        self.assertIsNone(real.payload["prev_checkpoint_hash"])
 
 
 class TestLinkage(ReceiverTestCase):
