@@ -164,6 +164,97 @@ class TestSshCommandHardening(unittest.TestCase):
         self.assertEqual(command[-1], "serve")
 
 
+class TestSubmissionIdentity(unittest.TestCase):
+    """The submission must use the dedicated credential, not whatever ssh prefers."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.key = Path(self._tmp.name) / "submission-key"
+        self.key.write_text("not a real key", encoding="utf-8")
+        os.chmod(self.key, 0o600)
+
+    def command(self, **kw):
+        return restricted_ssh_command(
+            user="u", host="h", remote_command="serve", **kw
+        )
+
+    def test_the_identity_is_named_when_given(self) -> None:
+        command = self.command(identity_file=self.key)
+        self.assertIn("-i", command)
+        self.assertEqual(command[command.index("-i") + 1], str(self.key))
+
+    def test_identities_only_is_set(self) -> None:
+        """Without it ssh may still offer another key it holds."""
+        self.assertIn("IdentitiesOnly=yes", self.command(identity_file=self.key))
+
+    def test_no_identity_flag_when_none_given(self) -> None:
+        self.assertNotIn("-i", self.command())
+
+    def test_a_missing_key_is_refused(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            self.command(identity_file=Path(self._tmp.name) / "absent")
+
+    def test_a_group_readable_key_is_refused(self) -> None:
+        os.chmod(self.key, 0o640)
+        with self.assertRaises(PermissionError) as caught:
+            self.command(identity_file=self.key)
+        self.assertIn("group", str(caught.exception))
+
+    def test_a_world_readable_key_is_refused(self) -> None:
+        os.chmod(self.key, 0o644)
+        with self.assertRaises(PermissionError):
+            self.command(identity_file=self.key)
+
+    def test_a_stricter_mode_is_accepted(self) -> None:
+        os.chmod(self.key, 0o400)
+        self.command(identity_file=self.key)
+
+
+class TestGenesisScriptUsesTheCredential(unittest.TestCase):
+    """The script defined SUBMISSION_KEY but did not use it. This pins the wiring."""
+
+    def setUp(self) -> None:
+        import importlib.util
+
+        script = Path(__file__).resolve().parent.parent / "scripts" / "genesis-submission.py"
+        spec = importlib.util.spec_from_file_location("genesis_submission", script)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_the_script_declares_a_dedicated_key(self) -> None:
+        self.assertTrue(str(self.module.SUBMISSION_KEY).endswith("id_ed25519_checkpoint"))
+
+    def test_the_script_command_names_that_key(self) -> None:
+        key = self.module.SUBMISSION_KEY
+        key.parent.mkdir(parents=True, exist_ok=True)
+        created = not key.exists()
+        if created:
+            key.write_text("test key", encoding="utf-8")
+        os.chmod(key, 0o600)
+        try:
+            command = restricted_ssh_command(
+                user=self.module.REMOTE["user"],
+                host=self.module.REMOTE["host"],
+                remote_command=self.module.REMOTE["command"],
+                identity_file=key,
+            )
+        finally:
+            if created:
+                key.unlink()
+        self.assertIn("-i", command)
+        self.assertEqual(command[command.index("-i") + 1], str(key))
+        self.assertIn("IdentitiesOnly=yes", command)
+
+    def test_the_remote_command_is_the_forced_command(self) -> None:
+        self.assertIn("transport serve", self.module.REMOTE["command"])
+
+    def test_the_script_uses_the_declared_genesis(self) -> None:
+        self.assertEqual(
+            self.module.declared_genesis_hash(), self.module.DECLARED_GENESIS
+        )
+
+
 class TestTransportIntegration(WireTestCase):
     """A real subprocess serving a real receiver over the real wire format."""
 

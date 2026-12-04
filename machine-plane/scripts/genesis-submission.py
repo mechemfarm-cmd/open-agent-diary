@@ -24,6 +24,8 @@ and exits non-zero rather than looping.
 from __future__ import annotations
 
 import argparse
+import os
+import stat
 import subprocess
 import sys
 import time
@@ -35,7 +37,11 @@ from machine_plane.chain import GENESIS, compute_hash  # noqa: E402
 from machine_plane.chain_store import build_from_store  # noqa: E402
 from machine_plane.sink import Pending, Receipt, Rejected, verify_receipt  # noqa: E402
 from machine_plane.submitter import CheckpointSubmitter  # noqa: E402
-from machine_plane.transport import SshCheckpointSink, restricted_ssh_command  # noqa: E402
+from machine_plane.transport import (  # noqa: E402
+    SshCheckpointSink,
+    check_identity_file,
+    restricted_ssh_command,
+)
 from machine_plane.trust import Claim, state_for  # noqa: E402
 
 CHAIN_ID = "emily-evidence"
@@ -134,14 +140,34 @@ def main() -> int:
         print(f"  REFUSED: expected {EXPECTED_RECORDS:,} records, found {records:,}")
         return 2
 
+    # The credential is a precondition: check it in --check mode too, so the window never
+    # discovers an unusable key at the moment it matters.
+    try:
+        check_identity_file(SUBMISSION_KEY)
+        print(f"  submission key    {SUBMISSION_KEY} (present, owner-only)")
+    except (FileNotFoundError, PermissionError) as exc:
+        print(f"  REFUSED: {exc}")
+        return 2
+
     if args.check:
         print("\nall preconditions hold; nothing submitted (--check)")
         return 0
 
     # 4. submit.
+    # The dedicated write-only credential, named explicitly. Relying on ssh's default
+    # identity could select a different authorized_keys entry or a shell-capable account,
+    # which would void the credential boundary this deployment exists to establish.
+    try:
+        check_identity_file(SUBMISSION_KEY)
+    except (FileNotFoundError, PermissionError) as exc:
+        print(f"  REFUSED: {exc}")
+        return 2
     sink = SshCheckpointSink(
         restricted_ssh_command(
-            user=REMOTE["user"], host=REMOTE["host"], remote_command=REMOTE["command"]
+            user=REMOTE["user"],
+            host=REMOTE["host"],
+            remote_command=REMOTE["command"],
+            identity_file=SUBMISSION_KEY,
         ),
         timeout=60,
     )

@@ -18,9 +18,11 @@ would push callers toward retry loops and, eventually, toward pretending.
 from __future__ import annotations
 
 import json
+import stat
 import subprocess
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from .sink import (
     CheckpointPayload,
@@ -110,16 +112,45 @@ def main(argv: Sequence[str] | None = None) -> int:
 # -- the monitored host's side -----------------------------------------------
 
 
+def check_identity_file(path: str | os.PathLike[str]) -> Path:
+    """The submission credential must exist and be readable only by its owner.
+
+    Checked rather than assumed: an unusable or exposed key would otherwise surface as a
+    confusing authentication failure, or as a submission made with the wrong identity.
+    """
+    key = Path(path)
+    if not key.is_file():
+        raise FileNotFoundError(f"submission key {key} does not exist")
+    mode = stat.S_IMODE(key.stat().st_mode)
+    if mode & 0o077:
+        raise PermissionError(
+            f"submission key {key} is mode {oct(mode)}; it must not be readable by group "
+            f"or other (expected 0600 or stricter)"
+        )
+    return key
+
+
 def restricted_ssh_command(
-    *, user: str, host: str, remote_command: str, timeout: int = 15
+    *,
+    user: str,
+    host: str,
+    remote_command: str,
+    timeout: int = 15,
+    identity_file: str | os.PathLike[str] | None = None,
 ) -> list[str]:
     """An SSH invocation that can do exactly one thing.
 
     These options are the transport's security properties, so they are built here rather than
     left to a config file someone may edit: no TTY, no agent forwarding, no port forwarding of
     any kind, batch mode so it can never prompt, and host key checking on.
+
+    ``identity_file`` names the submission credential explicitly. Without it ssh may offer
+    whatever identity it prefers, which can select the wrong authorized_keys entry, reach a
+    shell-capable account, or fail depending on configuration -- and it voids the credential
+    boundary the deployment is meant to prove. ``IdentitiesOnly=yes`` stops ssh offering any
+    other key even when the agent holds one.
     """
-    return [
+    command = [
         "ssh",
         "-T",
         "-o", "BatchMode=yes",
@@ -129,9 +160,12 @@ def restricted_ssh_command(
         "-o", "ClearAllForwardings=yes",
         "-o", "StrictHostKeyChecking=yes",
         "-o", f"ConnectTimeout={timeout}",
-        f"{user}@{host}",
-        remote_command,
     ]
+    if identity_file is not None:
+        key = check_identity_file(identity_file)
+        command += ["-i", str(key), "-o", "IdentitiesOnly=yes"]
+    command += [f"{user}@{host}", remote_command]
+    return command
 
 
 class SshCheckpointSink:
