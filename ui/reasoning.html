@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agent Diary — Reasoning</title>
+    <link rel="stylesheet" href="./styles.css?v=20260916b" />
+  </head>
+  <body>
+    <a class="skip-link" href="#steps">Skip to reasoning</a>
+
+    <header class="topbar" role="banner">
+      <div class="title-stack">
+        <div class="eyebrow">How a turn was reasoned</div>
+        <h1>Reasoning</h1>
+      </div>
+      <div class="api-config" role="group" aria-label="API connection">
+        <label for="apiBase">Server URL</label>
+        <input id="apiBase" type="text" value="http://127.0.0.1:8041" autocomplete="off" placeholder="http://your-server:8041" />
+        <span id="statusDot" class="status-dot status-unknown" title="Connection status"></span>
+        <a href="./index.html" class="topbar-link" title="Back to the diary">Diary</a>
+        <button id="reloadBtn" type="button">Connect</button>
+      </div>
+    </header>
+
+    <main class="layout" role="main">
+      <aside class="nav-column" aria-label="Session navigation">
+        <section class="panel" aria-labelledby="sessionsHeading">
+          <h2 id="sessionsHeading">Sessions</h2>
+          <p class="status-line" role="status" aria-live="polite" id="sessionStatus">Loading…</p>
+          <ul id="sessionList" class="list scroll-list" role="list" aria-label="Sessions with reasoning"></ul>
+        </section>
+      </aside>
+
+      <section class="detail-column" aria-label="Reasoning steps">
+        <div id="stepsHeader" class="panel panel-steps-header">
+          <h2 id="stepsHeading">Reasoning</h2>
+          <p id="stepsMeta" class="status-line" role="status" aria-live="polite"></p>
+          <div class="legend" aria-label="Step legend">
+            <span class="legend-item legend-thought">Thought</span>
+            <span class="legend-item legend-action">Action</span>
+            <span class="legend-item legend-result">Result</span>
+            <span class="legend-item legend-reply">Reply</span>
+          </div>
+        </div>
+        <ol id="steps" class="step-list" role="list" aria-label="Reasoning steps"></ol>
+        <p id="stepsEmpty" class="empty-note" hidden>Pick a session to see how its turns were reasoned.</p>
+      </section>
+    </main>
+
+    <script src="./reasoning.js?v=20260916b"></script>
+  </body>
+</html>
