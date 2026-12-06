@@ -44,6 +44,10 @@ class AgentDiaryHandler(BaseHTTPRequestHandler):
         "/list_entries": handlers.list_entries,
         "/fetch_entry_detail": handlers.fetch_entry_detail,
         "/semantic/preview": handlers.semantic_preview,
+        # ── Reasoning view routes ──
+        # Read the Hermes message store (read-only) to show how a turn was reasoned.
+        "/list_reasoning_sessions": handlers.list_reasoning_sessions,
+        "/fetch_reasoning_steps": handlers.fetch_reasoning_steps,
         # ── Knowledge Graph routes ──
         "/graph/find_entity": handlers.graph_find_entity,
         "/graph/get_entity": handlers.graph_get_entity,

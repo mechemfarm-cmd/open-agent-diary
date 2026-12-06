@@ -3082,3 +3082,68 @@ def graph_export(paths: Paths, payload: dict[str, Any]) -> dict[str, Any]:
 def _now() -> str:
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).isoformat()
+
+
+# ── Reasoning view handlers ────────────────────────────────────────────
+#
+# These read the Hermes message store, which lives outside this diary's data
+# root and is not ours to write. The adapter opens it read-only; nothing here
+# can change it. `state_db` may be supplied per request so a deployment can
+# point somewhere other than the default.
+
+
+def _reasoning_store(payload: dict[str, Any]) -> Path:
+    from agent_diary.hermes_reasoning import default_state_db
+
+    raw = _normalize_optional_text(payload.get("state_db"))
+    path = Path(raw).expanduser() if raw else default_state_db()
+    if not path.exists():
+        # A missing store is a configuration answer, not a broken server, so it
+        # comes back as a readable message rather than an internal error.
+        raise ValueError(f"reasoning store not found at {path}")
+    return path
+
+
+def list_reasoning_sessions(paths: Paths | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Sessions that have reasoning, newest first.
+
+    ``paths`` is accepted because every route handler takes it; this one reads a
+    store outside the diary's data root, so it has no use for it.
+    """
+    from agent_diary.hermes_reasoning import list_sessions
+
+    payload = payload or {}
+    try:
+        limit = int(payload.get("limit", 100))
+    except (TypeError, ValueError):
+        raise ValueError("limit must be an integer")
+    limit = max(1, min(limit, 500))
+
+    sessions = list_sessions(_reasoning_store(payload), limit=limit)
+    return {
+        "sessions": [asdict(s) for s in sessions],
+        "count": len(sessions),
+    }
+
+
+def fetch_reasoning_steps(paths: Paths | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Assistant turns for one session, in order, with what each one did.
+
+    As with the session list, ``paths`` is part of the handler contract and unused.
+    """
+    from agent_diary.hermes_reasoning import read_steps
+
+    payload = payload or {}
+    session_id = _normalize_optional_text(payload.get("session_id"))
+    try:
+        limit = int(payload.get("limit", 500))
+    except (TypeError, ValueError):
+        raise ValueError("limit must be an integer")
+    limit = max(1, min(limit, 2000))
+
+    steps = read_steps(_reasoning_store(payload), session_id=session_id, limit=limit)
+    return {
+        "session_id": session_id,
+        "steps": [asdict(s) for s in steps],
+        "count": len(steps),
+    }
