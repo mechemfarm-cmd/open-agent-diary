@@ -104,11 +104,35 @@ Read the [privacy model](docs/privacy-model.md) before exposing the service beyo
 
 ## Development checks
 
+The suite has two kinds of test: `unittest.TestCase` classes and plain
+`def test_*()` functions. **Run it with pytest** — the standard library's
+discovery only collects the classes, so it silently skips the rest and reports a
+much smaller number.
+
 ```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -q
+# The full suite: 650 tests. Reproducible from a clean checkout.
+uv run --extra test pytest -q
+
+# Or with any environment that has pytest and the repo on the path:
+PYTHONPATH=src python -m pytest tests/ -q
+```
+
+Expected tail: `650 passed, 63 subtests passed`. (The subtests are standard
+library `subTest` cases inside the tests; pytest prints their count only in quiet
+mode, so a non-quiet run reports just `650 passed`. Both are the same run.)
+
+The standard-library runner is still useful for a dependency-free sanity check,
+but note it reports **476** rather than 650 because it cannot collect the
+function-style tests:
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -q   # 476 tests, classes only
 PYTHONPATH=src python3 -m compileall -q src scripts tests
 agent-diary doctor
 ```
+
+If a change makes the two counts converge, tests were probably converted to
+classes — check that nothing was dropped rather than moved.
 
 ## License
 
