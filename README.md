@@ -97,6 +97,7 @@ Read the [privacy model](docs/privacy-model.md) before exposing the service beyo
 - [Agent integration](docs/agent-integration.md) — generic agent contract and recall protocol
 - [Import pipelines](docs/import-pipelines.md) — canonical JSONL plus integration patterns
 - [Knowledge graph](docs/knowledge-graph.md) and [belief layer](docs/belief-layer.md)
+- [Reasoning view](docs/reasoning-view.md) — reading how a turn was reasoned
 - [MCP setup](docs/mcp.md)
 - [CLI reference](docs/cli-reference.md) and [API reference](docs/api-reference.md)
 - [Release readiness](docs/release-readiness.md) — supported v0.1 shape and deliberate limits

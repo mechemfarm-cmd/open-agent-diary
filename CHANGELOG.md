@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- Reasoning view: a page for reading how a turn was reasoned — thought, action, result, and the visible reply, in one place. It reads the reasoning Hermes already records alongside its messages, opened read-only, so it adds no capture and no live feed. Turns with no reasoning recorded say so rather than rendering blank.
+- `POST /list_reasoning_sessions` and `POST /fetch_reasoning_steps` expose the same data to the API.
+
 ### Documentation
 
+- Documented the reasoning view, including why a missing thought is rendered as a stated gap rather than an empty area.
 - Reframed the project as early, working open-source software: useful today, actively evolving, and explicit about privacy, backup, and operational limits.
 - Added first-run, operating, import-pipeline, knowledge-graph, belief-layer, MCP, CLI, and API documentation.
 - Documented the graph enqueue-and-drain requirement so a new installation cannot mistake a growing extraction queue for a working graph.

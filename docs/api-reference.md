@@ -19,6 +19,8 @@ Errors use `{"ok": false, "error": "..."}`. Keep the server on `127.0.0.1` unles
 | `POST /fetch_entry_detail` | read-only | raw entry plus attached layers |
 | `POST /semantic/preview` | read-only | bounded source-linked semantic situation preview |
 | `POST /list_imports` | read-only | import batches |
+| `POST /list_reasoning_sessions` | read-only | sessions that have reasoning, newest first |
+| `POST /fetch_reasoning_steps` | read-only | how one session's turns were reasoned |
 
 Example:
 
@@ -27,6 +29,25 @@ curl -sS -X POST http://127.0.0.1:8041/search_memory \
   -H 'Content-Type: application/json' \
   -d '{"query":"release checklist","limit":5}'
 ```
+
+## Reasoning view
+
+`POST /list_reasoning_sessions` takes an optional `limit` (capped at 500) and
+returns sessions that have reasoning, most recent first, with message and
+reasoning counts.
+
+`POST /fetch_reasoning_steps` takes `session_id` (defaulting to the most recent
+session) and an optional `limit` (capped at 2000), and returns the assistant
+turns in order with their thought, action, arguments, result, and reply.
+
+Both read a Hermes message store rather than the diary's own data. The default is
+`~/.hermes/state.db`; pass `state_db` to either route to read another location.
+The store is opened read-only — `mode=ro` at the SQLite layer — so these routes
+cannot modify it.
+
+A turn with no reasoning recorded returns `thought: null`. That is a real state
+and should be rendered as a gap, not as an empty string. See
+[Reasoning view](reasoning-view.md).
 
 ## Semantic preview
 
