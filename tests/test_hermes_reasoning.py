@@ -3,19 +3,28 @@
 The fixture builds a miniature version of the real message store using only the
 columns the adapter reads. That is deliberate: if the adapter starts depending on
 a column the fixture does not have, these tests fail, which is the alarm we want.
+
+The path-resolution tests matter as much as the reading ones. The store path is
+server configuration, never request input, and these tests hold that line.
 """
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
 import pytest
 
 from agent_diary.hermes_reasoning import (
+    HERMES_HOME_ENV,
+    STATE_DB_ENV,
     ReasoningStoreError,
+    StepsResult,
+    hermes_home,
     list_sessions,
     read_steps,
+    resolve_state_db,
 )
 
 
@@ -72,6 +81,13 @@ def store(tmp_path: Path) -> Path:
     return db
 
 
+@pytest.fixture(autouse=True)
+def _clear_path_env(monkeypatch):
+    """Keep ambient Hermes configuration out of these tests."""
+    monkeypatch.delenv(STATE_DB_ENV, raising=False)
+    monkeypatch.delenv(HERMES_HOME_ENV, raising=False)
+
+
 # ── the read-only guarantee ────────────────────────────────────────────────
 
 def test_the_connection_cannot_write(store: Path) -> None:
@@ -83,15 +99,95 @@ def test_the_connection_cannot_write(store: Path) -> None:
             conn.execute("DELETE FROM messages")
 
 
+# ── the path is configuration, never request input ─────────────────────────
+
 def test_a_missing_store_is_a_clear_error(tmp_path: Path) -> None:
-    with pytest.raises(ReasoningStoreError):
-        read_steps(tmp_path / "nope.db")
+    with pytest.raises(ReasoningStoreError) as exc:
+        resolve_state_db(tmp_path / "nope.db")
+    assert "not found" in str(exc.value)
+
+
+def test_a_symlinked_store_is_refused(tmp_path: Path) -> None:
+    """A symlink inside an allowed directory can point anywhere.
+
+    Resolving first and checking the target afterwards would be checking the
+    wrong path, so the symlink itself is refused.
+    """
+    real = tmp_path / "real.db"
+    _make_store(real)
+    link = tmp_path / "link.db"
+    os.symlink(real, link)
+
+    with pytest.raises(ReasoningStoreError) as exc:
+        resolve_state_db(link)
+    assert "symlink" in str(exc.value)
+
+
+def test_a_directory_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ReasoningStoreError) as exc:
+        resolve_state_db(tmp_path)
+    assert "regular file" in str(exc.value)
+
+
+def test_hermes_home_comes_from_the_environment(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(HERMES_HOME_ENV, str(tmp_path))
+    assert hermes_home() == tmp_path
+
+
+def test_the_configured_env_path_wins_over_the_home(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _make_store(home / "state.db")
+    elsewhere = tmp_path / "custom.db"
+    _make_store(elsewhere)
+
+    monkeypatch.setenv(HERMES_HOME_ENV, str(home))
+    monkeypatch.setenv(STATE_DB_ENV, str(elsewhere))
+    assert resolve_state_db() == elsewhere
+
+
+def test_the_default_is_hermes_home_state_db(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(HERMES_HOME_ENV, str(tmp_path))
+    _make_store(tmp_path / "state.db")
+    assert resolve_state_db() == tmp_path / "state.db"
+
+
+# ── schema drift fails readably ────────────────────────────────────────────
+
+def test_a_store_with_no_messages_table_is_reported_clearly(tmp_path: Path) -> None:
+    db = tmp_path / "state.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE unrelated (id INTEGER)")
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(ReasoningStoreError) as exc:
+        read_steps(db, session_id="x")
+    assert "messages" in str(exc.value)
+
+
+def test_a_renamed_column_is_reported_by_name(tmp_path: Path) -> None:
+    """A column rename must not surface as a generic 500 from deeper down."""
+    db = tmp_path / "state.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE messages (id INTEGER, session_id TEXT, role TEXT, content TEXT,"
+        " tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL,"
+        " reasoning TEXT, thinking_content TEXT)"  # reasoning_content renamed
+    )
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(ReasoningStoreError) as exc:
+        list_sessions(db)
+    assert "reasoning_content" in str(exc.value)
+    assert "schema" in str(exc.value)
 
 
 # ── reading steps ──────────────────────────────────────────────────────────
 
 def test_a_tool_step_carries_thought_action_and_result(store: Path) -> None:
-    steps = read_steps(store, session_id="new")
+    steps = read_steps(store, session_id="new").steps
     tool_step = steps[0]
     assert tool_step.thought == "I should check the disk first"
     assert tool_step.tool_name == "terminal"
@@ -100,7 +196,7 @@ def test_a_tool_step_carries_thought_action_and_result(store: Path) -> None:
 
 
 def test_the_visible_reply_is_captured_separately(store: Path) -> None:
-    steps = read_steps(store, session_id="new")
+    steps = read_steps(store, session_id="new").steps
     reply_step = steps[1]
     assert reply_step.reply == "The disk is nearly full."
     assert reply_step.tool_name is None
@@ -108,13 +204,13 @@ def test_the_visible_reply_is_captured_separately(store: Path) -> None:
 
 def test_a_step_without_reasoning_is_a_gap_not_an_empty_string(store: Path) -> None:
     """None and '' mean different things and must not be conflated."""
-    steps = read_steps(store, session_id="new")
+    steps = read_steps(store, session_id="new").steps
     assert steps[1].thought is None
     assert steps[1].thought != ""
 
 
 def test_steps_are_in_chronological_order(store: Path) -> None:
-    steps = read_steps(store, session_id="new")
+    steps = read_steps(store, session_id="new").steps
     assert [s.message_id for s in steps] == [4, 6]
 
 
@@ -130,14 +226,39 @@ def test_reasoning_falls_back_to_the_legacy_column(tmp_path: Path) -> None:
     conn.commit()
     conn.close()
 
-    steps = read_steps(db, session_id="old")
+    steps = read_steps(db, session_id="old").steps
     assert steps[-1].thought == "from the old column"
 
 
 def test_no_session_id_reads_the_most_recent(store: Path) -> None:
-    steps = read_steps(store)
+    steps = read_steps(store).steps
     assert steps, "expected the most recent session to be read"
     assert steps[0].message_id in {4, 6}
+
+
+# ── truncation metadata ────────────────────────────────────────────────────
+
+def test_a_complete_read_is_not_marked_truncated(store: Path) -> None:
+    result = read_steps(store, session_id="new", limit=100)
+    assert isinstance(result, StepsResult)
+    assert result.truncated is False
+    assert result.messages_read == 4
+    assert result.steps_returned == 2
+
+
+def test_a_short_window_is_marked_truncated(store: Path) -> None:
+    """A caller must be able to tell a cut-off window from a missing result."""
+    result = read_steps(store, session_id="new", limit=2)
+    assert result.truncated is True
+    assert result.messages_read == 2
+    assert result.steps_returned == 1
+
+
+def test_an_empty_session_is_not_reported_as_truncated(store: Path) -> None:
+    result = read_steps(store, session_id="does-not-exist", limit=10)
+    assert result.steps == []
+    assert result.messages_read == 0
+    assert result.truncated is False
 
 
 # ── listing sessions ───────────────────────────────────────────────────────

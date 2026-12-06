@@ -23,6 +23,8 @@ const state = {
   sessions: [],
   selectedSessionId: null,
   steps: [],
+  truncated: false,
+  messagesRead: 0,
 };
 
 const els = {
@@ -66,9 +68,33 @@ async function checkConnection() {
     els.statusDot.className = response.ok
       ? "status-dot status-connected"
       : "status-dot status-error";
+    if (response.ok) {
+      const status = await response.json();
+      renderExposure(status.reasoning_access);
+    }
   } catch (_err) {
     els.statusDot.className = "status-dot status-error";
+    renderExposure(null);
   }
+}
+
+// Say who else can read this. A page showing private reasoning without stating
+// its exposure leaves the reader to assume, and the safe assumption is wrong.
+function renderExposure(mode) {
+  const el = document.getElementById("exposure");
+  if (!el) return;
+  if (!mode) {
+    el.textContent = "";
+    el.className = "exposure";
+    return;
+  }
+  const text = {
+    loopback: "Loopback only — only this machine can read this page",
+    lan: "Exposed on the network — anyone who can reach this server can read this",
+    off: "Reasoning access is disabled",
+  }[mode] || `Exposure mode: ${mode}`;
+  el.textContent = text;
+  el.className = `exposure exposure-${mode}`;
 }
 
 function persistApiBase() {
@@ -182,8 +208,13 @@ function renderSteps() {
     return;
   }
   const reasoned = state.steps.filter((s) => s.thought).length;
-  els.stepsMeta.textContent =
-    `${state.steps.length} turns · ${reasoned} with reasoning recorded`;
+  let meta = `${state.steps.length} turns · ${reasoned} with reasoning recorded`;
+  if (state.truncated) {
+    // Say so plainly. A silently shortened session reads as a complete one, and
+    // a step missing its result then looks like the tool returned nothing.
+    meta += ` · read stopped after ${state.messagesRead} messages, more remain`;
+  }
+  els.stepsMeta.textContent = meta;
 
   state.steps.forEach((step, index) => {
     const li = document.createElement("li");
@@ -254,9 +285,12 @@ async function loadSteps(sessionId) {
       limit: 2000,
     });
     state.steps = result.steps || [];
+    state.truncated = Boolean(result.truncated);
+    state.messagesRead = result.messages_read || 0;
     renderSteps();
   } catch (err) {
     state.steps = [];
+    state.truncated = false;
     renderSteps();
     els.stepsMeta.textContent = `Could not load steps: ${err.message}`;
   }

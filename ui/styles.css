@@ -487,3 +487,12 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   border-left: 3px solid var(--border); padding-left: 10px; margin-left: 2px;
 }
 .empty-note { color: var(--muted); font-size: 0.88rem; padding: 12px 2px; }
+
+/* Who else can read this. Loopback is the calm case; network exposure is a
+   warning, because the reader should know before they read, not after. */
+.exposure { font-size: 0.78rem; margin: 4px 0 2px; color: var(--muted); }
+.exposure-lan {
+  color: var(--warn); border-left: 3px solid var(--warn);
+  padding-left: 8px; font-weight: 600;
+}
+.exposure-off { color: var(--danger); }

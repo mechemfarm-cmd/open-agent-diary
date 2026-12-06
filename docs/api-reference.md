@@ -32,22 +32,33 @@ curl -sS -X POST http://127.0.0.1:8041/search_memory \
 
 ## Reasoning view
 
+Both routes are **gated and read a server-configured store**.
+
 `POST /list_reasoning_sessions` takes an optional `limit` (capped at 500) and
 returns sessions that have reasoning, most recent first, with message and
 reasoning counts.
 
 `POST /fetch_reasoning_steps` takes `session_id` (defaulting to the most recent
 session) and an optional `limit` (capped at 2000), and returns the assistant
-turns in order with their thought, action, arguments, result, and reply.
+turns in order with their thought, action, arguments, result, and reply. Because
+`limit` bounds *messages read* rather than steps returned, the response also
+carries `messages_read` and `truncated`, so a caller can tell a cut-off window
+from a turn whose tool result genuinely fell outside it.
 
-Both read a Hermes message store rather than the diary's own data. The default is
-`~/.hermes/state.db`; pass `state_db` to either route to read another location.
-The store is opened read-only — `mode=ro` at the SQLite layer — so these routes
-cannot modify it.
+**Access.** Reasoning is loopback-only by default, regardless of how the service
+is bound, and is refused with `403` and `error.code: reasoning_access_denied`
+otherwise. Set `AGENT_DIARY_REASONING_ACCESS` to `lan` to allow network access, or
+`off` to refuse everyone. See [Reasoning view](reasoning-view.md).
+
+**The store path is not a request parameter.** It resolves from
+`AGENT_DIARY_HERMES_STATE_DB`, else `$HERMES_HOME/state.db`, else
+`~/.hermes/state.db`. Read-only stops writes, not disclosure — a caller-controlled
+path would let this service open any readable SQLite file on the host. Symlinks
+are refused.
 
 A turn with no reasoning recorded returns `thought: null`. That is a real state
-and should be rendered as a gap, not as an empty string. See
-[Reasoning view](reasoning-view.md).
+and should be rendered as a gap, not as an empty string. An unsupported store
+returns a readable error naming the missing column rather than an internal error.
 
 ## Semantic preview
 
