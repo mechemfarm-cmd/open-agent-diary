@@ -417,3 +417,82 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .belief-item .belief-confirm:hover:not(:disabled) { border-color: var(--accent); color: inherit; }
 .belief-item .belief-confirm:disabled { opacity: 0.55; cursor: default; }
+
+/* ── Reasoning view ──────────────────────────────────────────────────
+   Four parts per step. The reply is deliberately a different colour from
+   the thought: the whole point of the page is telling apart what was
+   reasoned from what was actually said. */
+.detail-column { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.panel-steps-header { position: sticky; top: 0; z-index: 2; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.legend-item {
+  font-size: 0.72rem; letter-spacing: 0.04em; text-transform: uppercase;
+  padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
+}
+.legend-thought { color: var(--muted); }
+.legend-action  { color: var(--accent); border-color: var(--accent); }
+.legend-result  { color: var(--warn); border-color: var(--warn); }
+.legend-reply   { color: var(--ok); border-color: var(--ok); }
+
+.session-item { border-bottom: 1px solid var(--border); }
+.session-item.selected { background: var(--surface-2); border-left: 2px solid var(--accent); }
+.session-button {
+  display: flex; flex-direction: column; gap: 2px; width: 100%;
+  text-align: left; padding: 8px 10px; background: none; border: 0;
+  color: inherit; font: inherit; cursor: pointer;
+}
+.session-button:hover { background: var(--surface-2); }
+.session-title { font-size: 0.9rem; }
+.session-meta { font-size: 0.74rem; color: var(--muted); }
+
+.step-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.step {
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); padding: 10px 12px;
+}
+.step-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 6px; }
+.step-number { font-size: 0.76rem; color: var(--muted); }
+.step-when { font-size: 0.74rem; color: var(--muted); }
+
+.step-part { margin: 6px 0; }
+.step-label {
+  display: block; font-size: 0.68rem; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--muted); margin-bottom: 3px;
+}
+.step-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.88rem; }
+.step-pre {
+  margin: 0; padding: 8px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border);
+  font-size: 0.8rem; max-height: 380px; overflow: auto;
+}
+.step-collapsible > summary { cursor: pointer; }
+
+.part-thought .step-body { color: var(--text); }
+.part-action .step-label { color: var(--accent); }
+.part-result .step-label { color: var(--warn); }
+
+/* The reply: what was said, as opposed to what was thought. */
+.part-reply {
+  border-left: 3px solid var(--ok); padding-left: 10px; margin-left: 2px;
+  background: color-mix(in srgb, var(--ok) 8%, transparent);
+  border-radius: 0 6px 6px 0; padding-top: 6px; padding-bottom: 6px;
+}
+.part-reply .step-label { color: var(--ok); }
+.part-reply .step-body { color: var(--text); }
+
+/* A turn with no reasoning is stated, never rendered as an empty box. */
+.part-gap {
+  font-size: 0.8rem; font-style: italic; color: var(--muted);
+  border-left: 3px solid var(--border); padding-left: 10px; margin-left: 2px;
+}
+.empty-note { color: var(--muted); font-size: 0.88rem; padding: 12px 2px; }
+
+/* Who else can read this. Loopback is the calm case; network exposure is a
+   warning, because the reader should know before they read, not after. */
+.exposure { font-size: 0.78rem; margin: 4px 0 2px; color: var(--muted); }
+.exposure-lan {
+  color: var(--warn); border-left: 3px solid var(--warn);
+  padding-left: 8px; font-weight: 600;
+}
+.exposure-off { color: var(--danger); }

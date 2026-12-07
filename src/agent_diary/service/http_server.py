@@ -44,6 +44,10 @@ class AgentDiaryHandler(BaseHTTPRequestHandler):
         "/list_entries": handlers.list_entries,
         "/fetch_entry_detail": handlers.fetch_entry_detail,
         "/semantic/preview": handlers.semantic_preview,
+        # ── Reasoning view routes ──
+        # Read the Hermes message store (read-only) to show how a turn was reasoned.
+        "/list_reasoning_sessions": handlers.list_reasoning_sessions,
+        "/fetch_reasoning_steps": handlers.fetch_reasoning_steps,
         # ── Knowledge Graph routes ──
         "/graph/find_entity": handlers.graph_find_entity,
         "/graph/get_entity": handlers.graph_get_entity,
@@ -67,6 +71,21 @@ class AgentDiaryHandler(BaseHTTPRequestHandler):
     }
 
     ui_root: Path | None = None
+
+    # Reasoning is a more candid content class than the rest of the diary, so it
+    # is loopback-only by default regardless of how the service is bound. See
+    # agent_diary.reasoning_access.
+    reasoning_routes: frozenset[str] = frozenset(
+        {"/list_reasoning_sessions", "/fetch_reasoning_steps"}
+    )
+
+    def _reasoning_denial(self) -> str | None:
+        """Return a refusal message, or None if this client may read reasoning."""
+        from agent_diary.reasoning_access import check_access
+
+        host = self.client_address[0] if self.client_address else None
+        allowed, reason = check_access(host)
+        return None if allowed else reason
 
     def _same_origin_cors_origin(self) -> str | None:
         """Return the request Origin only when it matches this server origin.
@@ -139,7 +158,14 @@ class AgentDiaryHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/status":
-            self._send_json(HTTPStatus.OK, handlers.status(self.server.paths))
+            payload = handlers.status(self.server.paths)
+            # Report the reasoning exposure mode so the UI can show the reader who
+            # else can see this content. A page that displays private reasoning
+            # without saying so leaves the reader to guess.
+            from agent_diary.reasoning_access import access_mode
+
+            payload["reasoning_access"] = access_mode()
+            self._send_json(HTTPStatus.OK, payload)
             return
         # Serve UI static files
         file_path = self._resolve_ui_path(self.path)
@@ -153,6 +179,17 @@ class AgentDiaryHandler(BaseHTTPRequestHandler):
         if route is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
+
+        # Reasoning is gated before the body is read: a client that may not see
+        # this content should not get as far as having a request parsed.
+        if self.path in self.reasoning_routes:
+            denial = self._reasoning_denial()
+            if denial is not None:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": {"code": "reasoning_access_denied", "message": denial}},
+                )
+                return
 
         try:
             body_len = int(self.headers.get("Content-Length", "0"))

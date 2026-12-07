@@ -3082,3 +3082,80 @@ def graph_export(paths: Paths, payload: dict[str, Any]) -> dict[str, Any]:
 def _now() -> str:
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).isoformat()
+
+
+# ── Reasoning view handlers ────────────────────────────────────────────
+#
+# These read the Hermes message store, which lives outside this diary's data
+# root and is not ours to write.
+#
+# The store path is deliberately NOT request input. Read-only stops writes, not
+# disclosure: a caller who could name a path could ask this service to open any
+# readable SQLite file on the host. The path comes from server configuration --
+# AGENT_DIARY_HERMES_STATE_DB, or HERMES_HOME, or ~/.hermes/state.db -- and there
+# is no parameter for it here.
+
+
+def _reasoning_call(fn, *args, **kwargs):
+    """Run a reasoning-store read, turning store problems into readable errors.
+
+    A missing or unsupported store is a configuration answer, not a broken
+    server, so it comes back as a message naming what was wrong. An unexpected
+    SQLite failure still surfaces as an internal error -- we do not want to
+    disguise a real fault as a config problem.
+    """
+    from agent_diary.hermes_reasoning import ReasoningStoreError
+
+    try:
+        return fn(*args, **kwargs)
+    except ReasoningStoreError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _reasoning_limit(payload: dict[str, Any], default: int, cap: int) -> int:
+    try:
+        limit = int(payload.get("limit", default))
+    except (TypeError, ValueError):
+        raise ValueError("limit must be an integer")
+    return max(1, min(limit, cap))
+
+
+def list_reasoning_sessions(paths: Paths | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Sessions that have reasoning, newest first.
+
+    ``paths`` is accepted because every route handler takes it; this one reads a
+    store outside the diary's data root, so it has no use for it.
+    """
+    from agent_diary.hermes_reasoning import list_sessions
+
+    payload = payload or {}
+    limit = _reasoning_limit(payload, 100, 500)
+    sessions = _reasoning_call(list_sessions, limit=limit)
+    return {
+        "sessions": [asdict(s) for s in sessions],
+        "count": len(sessions),
+    }
+
+
+def fetch_reasoning_steps(paths: Paths | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Assistant turns for one session, in order, with what each one did.
+
+    As with the session list, ``paths`` is part of the handler contract and unused.
+
+    ``limit`` bounds messages read rather than steps returned, so the response
+    carries `messages_read` and `truncated`. Without them a reader cannot tell a
+    truncated window from a turn whose tool result genuinely fell outside it.
+    """
+    from agent_diary.hermes_reasoning import read_steps
+
+    payload = payload or {}
+    session_id = _normalize_optional_text(payload.get("session_id"))
+    limit = _reasoning_limit(payload, 500, 2000)
+    result = _reasoning_call(read_steps, session_id=session_id, limit=limit)
+    return {
+        "session_id": session_id,
+        "steps": [asdict(s) for s in result.steps],
+        "count": result.steps_returned,
+        "messages_read": result.messages_read,
+        "truncated": result.truncated,
+    }

@@ -17,6 +17,16 @@ dependencies = []
 [project.scripts]
 agent-diary = "agent_diary.cli.main:main"
 
+[project.optional-dependencies]
+# The suite imports across test modules (``from tests.x import helper``), which
+# needs the repository root importable. Declared here so the tests can be run by
+# anyone, the same way, without guessing at an environment.
+test = ["pytest>=7"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
 [tool.setuptools]
 package-dir = {"" = "src"}
 
