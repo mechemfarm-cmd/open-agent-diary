@@ -1,0 +1,16 @@
+# Denylist for scripts/check-public-tree.sh
+#
+# Copy this file to public-tree-denylist.local (which is .git-ignored) and fill it
+# in with your own identifiers. One extended-regular-expression per line; blank
+# lines and lines starting with # are ignored.
+#
+# These entries are what stop a private name, account, host or internal service
+# from reaching a public repository. They are deliberately kept out of git so that
+# the guard does not itself publish what it protects.
+#
+# Examples of the shape each line takes (replace with your real ones):
+#
+# \byour-account\b
+# \byour-name\b
+# \b(host-one|host-two|host-three)\b
+# \binternal-service-name\b

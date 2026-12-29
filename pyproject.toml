@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-agent-diary"
+version = "0.1.0"
+description = "Open Agent Diary: local-first inspectable memory and work-trace store for human/agent collaboration"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+  { name = "Willard Mechem" }
+]
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+agent-diary = "agent_diary.cli.main:main"
+
+[project.optional-dependencies]
+# The suite imports across test modules (``from tests.x import helper``), which
+# needs the repository root importable. Declared here so the tests can be run by
+# anyone, the same way, without guessing at an environment.
+test = ["pytest>=7"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agent_diary = ["agent-diary-mcp.py"]

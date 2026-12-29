@@ -1,0 +1,47 @@
+# Python cache / virtualenv
+__pycache__/
+*.pyc
+.venv/
+
+# Local runtime outputs (keep config only)
+data/entries/
+data/artifacts/
+data/overlays/
+data/index/memory.db
+data/imports/
+data/hermes-import-tracker/
+
+# Runtime work trace outputs
+data/work_trace/
+
+# Node.js (Tauri tooling)
+node_modules/
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+
+# Python egg-info
+*.egg-info/
+
+# Hermes agent config/state
+.hermes/
+
+# Private/local release hazards
+backups/
+
+# Local public-tree denylist — names what must never be published, so it stays out
+scripts/public-tree-denylist.local
+
+# Per-instance UI branding (each instance sets its own tab title, git-ignored)
+ui/branding.js
+*.tgz
+*.tar.gz
+*.db
+*.sqlite
+*.sqlite3
+
+# Real conversation exports should not be committed as examples.
+examples/telegram*.jsonl
+examples/*real*.jsonl
+data/
+*.bak
